@@ -406,16 +406,25 @@ enum AudienceFaces {
 }
 
 @MainActor var audienceLineupsVisible: Bool {
+    #if os(iOS)
+    // The custom iPad build has no public audience or viewer profiles.
+    return false
+    #else
     let store = UserDefaults.standard
     StoredSettingSignal.signal(for: AudienceFaces.key, in: store).track()
     return store.object(forKey: AudienceFaces.key) == nil ? true : store.bool(forKey: AudienceFaces.key)
+    #endif
 }
 
 /// Whether a title's own page shows its Audience row (`AudienceFaces.titlePageKey`, on unless turned off).
 @MainActor var audienceTitlePageVisible: Bool {
+    #if os(iOS)
+    return false
+    #else
     let store = UserDefaults.standard
     StoredSettingSignal.signal(for: AudienceFaces.titlePageKey, in: store).track()
     return store.object(forKey: AudienceFaces.titlePageKey) == nil ? true : store.bool(forKey: AudienceFaces.titlePageKey)
+    #endif
 }
 
 /// A cover's line-up, asked for when the cover appears and faded in when it comes; nothing when nobody watched.

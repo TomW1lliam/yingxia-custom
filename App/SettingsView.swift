@@ -2300,21 +2300,6 @@ struct FormSettingsView: View {
                 .accessibilityIdentifier("settings.storage")
                 .settingsAnchor(.localCache)
         }
-        // Only the main profile's library syncs (#1456): iCloud and Trakt side by side, each with its state.
-        if store.profile.isMain {
-            Section {
-                HStack(spacing: 12) {
-                    Button { openRoute?(Route { AnyView(ICloudSyncSettingsView()) }) } label: {
-                        StatusTile(artwork: "k-cloud-blue", title: L10n.text("iCloud Sync"),
-                                   status: L10n.text(syncsWithICloud ? "On" : "Off"), on: syncsWithICloud)
-                    }
-                    .accessibilityIdentifier("settings.iCloud")
-                    .settingsAnchor(.iCloudSync)
-                }
-                .buttonStyle(SettingsCardButtonStyle())
-                .settingsCardRow()
-            }
-        }
         // The app's own pages as a grid of tiles, as a place rather than four more rows.
         Section {
             HStack(spacing: 10) {
@@ -2802,7 +2787,7 @@ private extension FormSettingsView {
         func add(_ id: SettingsSearchTarget, title: String, section: String, subtitle: String = "", keywords: [String] = []) {
             #if os(iOS)
             switch id {
-            case .account, .store, .feedback, .telegram, .trakt, .bangumi, .assistant, .subtitleTranslation,
+            case .account, .store, .feedback, .telegram, .iCloudSync, .trakt, .bangumi, .aiModels, .assistant, .subtitleTranslation,
                  .comicSources, .bookSources, .enhanceSongs, .errorReports, .softwareUpdate, .autoInstallUpdates,
                  .releaseNotes, .website, .shareApp:
                 return

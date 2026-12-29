@@ -29,12 +29,14 @@ struct CacheSettingsView: View {
                     StorageCleanupView()
                 }
                 .accessibilityIdentifier("cache.storageCleanup")
+                #if !os(iOS)
                 SettingsLinkRow(symbol: "cpu", tint: .teal, title: L10n.text("AI Models")) {
                     AIModelsView()
                 }
                 .accessibilityIdentifier("cache.aiModels")
                 #if !os(tvOS)
                 .settingsAnchor(.aiModels)
+                #endif
                 #endif
             }
             SettingsGroup(title: L10n.text("Cached Content"), footer: L10n.text("Artwork is kept for 30 days, danmaku for 7 days and episode lists for 6 hours, up to 256 MB. History titles are prioritized. Only the latest 20 successful work address mappings are retained.")) {
@@ -49,10 +51,12 @@ struct CacheSettingsView: View {
                     .disabled(clearing).accessibilityIdentifier("cache.clear")
                     .cacheClearConfirmation(isPresented: $confirmsClear, perform: clearCache)
             }
+            #if !os(iOS)
             songCache
             if MusicEnhancer.isAvailable { songEnhancement }
+            #endif
             pluginCache
-            #if !os(tvOS)
+            #if os(macOS)
             comics
             cachedBooks
             #endif
@@ -63,7 +67,7 @@ struct CacheSettingsView: View {
             preparedBytes = await Task.detached { PluginCache.preparedBytes() }.value
             pluginKeptBytes = await Task.detached { await PluginCache.keptBytes() }.value
             profileBytes = await Task.detached { PluginCache.profileBytes() }.value
-            #if !os(tvOS)
+            #if os(macOS)
             books = await Task.detached { NovelBooks.savedText() }.value
             #endif
         }
@@ -342,7 +346,9 @@ private enum StorageCleanupItem: String, CaseIterable, Identifiable, Sendable {
     /// The rows this page can offer on this platform. Cached comics and book chapters are stored elsewhere on
     /// Apple TV, as the Local Cache page's own comic and book sections are.
     static var available: [StorageCleanupItem] {
-        #if os(tvOS)
+        #if os(iOS)
+        allCases.filter { ![.songs, .comicPages, .comics, .books, .voices, .models].contains($0) }
+        #elseif os(tvOS)
         allCases.filter { $0 != .comics && $0 != .books && $0 != .voices }
         #else
         allCases.filter { $0 != .voices || Kokoro.isAvailable }

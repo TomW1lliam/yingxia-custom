@@ -261,9 +261,11 @@ import TVCore
     /// Asks whether the feed changed at most every quarter hour (`force` asks anyway). Between checks the saved copy
     /// decides, so a holiday starts and ends on time without the network.
     func check(force: Bool = false) async {
+        #if !os(iOS)
         await cache.check(force: force)
         if feed != cache.feed { feed = cache.feed }
         refresh()
+        #endif
     }
 
     func hideShelf() {
@@ -280,7 +282,10 @@ import TVCore
     }
 
     private func refresh() {
-        #if os(tvOS)
+        #if os(iOS)
+        // The custom player omits website activity tabs, including the annual review.
+        let tabs: [FestivalFeed.WebTab] = []
+        #elseif os(tvOS)
         // Apple TV can't show a web page: only the tab the app draws itself.
         let tabs = Array(feed.tabs(for: build, limit: .max, local: testsLocally).filter(\.isYearInReview).prefix(1))
         #else
@@ -290,7 +295,11 @@ import TVCore
             AppSection.shownActivities.withLock { $0 = tabs }
             activities = tabs
         }
+        #if os(iOS)
+        let next: FestivalFeed.Festival? = nil
+        #else
         let next = enabled ? feed.current(for: build) : nil
+        #endif
         if next != current {
             current = next
             liveChannels = nil; liveKey = nil

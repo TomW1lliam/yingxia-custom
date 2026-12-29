@@ -572,6 +572,7 @@ struct DiscoverView: View {
         }
         #else
         .toolbar {
+            #if !os(iOS)
             // Who watched the title on the cover, at the top left while the cover shows; opens its Audience page.
             // A toolbar item, not drawn on the cover: the cover runs under the bars, where the system blurs it.
             if audienceLineupsVisible, visible(.hero), !pastHero, let item = heroItem, let summary = heroAudience, !summary.people.isEmpty {
@@ -584,6 +585,7 @@ struct DiscoverView: View {
                     .accessibilityIdentifier("discover.hero.audience")
                 }
             }
+            #endif
             // Also at the foot of the page; up here it is found without scrolling to the end (#3663).
             ToolbarItem(placement: .primaryAction) {
                 Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
@@ -606,7 +608,7 @@ struct DiscoverView: View {
         }
         #endif
         .modifier(DiscoverSearchPresentation(isPresented: $searchShown))
-        #if !os(tvOS)
+        #if !os(tvOS) && !os(iOS)
         // A toolbar doesn't observe the line-up itself: this hands it over, and the page's state redraws the toolbar.
         .background {
             if audienceLineupsVisible, let key = heroItem?.key { AudienceReader(work: key) { heroAudience = $0 }.id(key) }

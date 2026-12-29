@@ -94,10 +94,16 @@ struct DownloadsView: View {
     }
 
     /// Songs are saved apart, in Music; this page leads there too.
-    private var hasMusic: Bool { !MusicDownloadLibrary.shared.items.isEmpty }
+    private var hasMusic: Bool {
+        #if os(iOS)
+        false
+        #else
+        !MusicDownloadLibrary.shared.items.isEmpty
+        #endif
+    }
     /// Comic chapters cached to read offline (#3700); none on Apple TV.
     private var hasComics: Bool {
-        #if os(tvOS)
+        #if os(tvOS) || os(iOS)
         false
         #else
         !ComicDownloadLibrary.shared.items.isEmpty

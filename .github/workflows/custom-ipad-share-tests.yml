@@ -1,7 +1,7 @@
 name: Test iPad cloud-share core
 on:
   push:
-    branches: [custom-ipad-drive-results]
+    branches: [custom-ipad-drive-results, custom-ipad-ui-refinement]
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,6 +22,7 @@ jobs:
         run: |
           swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex Sources/TVCore/Catalog.swift Sources/TVCore/CloudShareCatalog.swift
           swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/SitesView.swift App/CloudShareResultsView.swift App/RootView.swift App/MoreView.swift App/Store.swift App/SourcesLibraryView.swift App/TVBoxApp.swift App/SettingsView.swift App/AccountStore.swift
+          swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/AudienceViews.swift App/WatchAudience.swift App/DiscoverView.swift App/DiscoverDetailView.swift App/DiscoveryView.swift App/DiscoverSearchView.swift App/SearchHistoryTags.swift App/CacheSettingsView.swift App/DownloadsView.swift App/Festivals.swift
       - name: Check packaging configuration
         run: |
           bash -n Scripts/build-custom-ipad.sh

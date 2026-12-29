@@ -289,11 +289,6 @@ struct GlobalSearchView: View {
     /// Titles iQiyi suggests for the draft, and 360kan's chart for an empty field (`SearchSuggestions`).
     @State private var suggested: [String] = []
     @State private var trending: [String] = []
-    #if os(iOS)
-    /// The actual chart width matters on iPad too: Split View and Stage Manager can shrink its column.
-    @State private var trendingWidth: CGFloat = 0
-    @Environment(\.dynamicTypeSize) private var trendingTypeSize
-    #endif
     /// The viewer turned the chart off (#3556). Per profile, like the searches themselves.
     @StoredSetting("discover.search.trending.off", store: Profiles.shared.currentDefaults) private var trendingOff = false
     #if os(tvOS)
@@ -1476,7 +1471,11 @@ struct GlobalSearchView: View {
                         Spacer()
                         Button(L10n.text("Clear")) { historyData = Data() }.buttonStyle(.plain).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).frame(minHeight: 44)
                     }
+                    #if os(iOS)
+                    SearchHistoryTags(queries: history, search: useHistory, remove: removeSearch)
+                    #else
                     queryList(history.map { ($0, "clock.arrow.circlepath") }, removable: true)
+                    #endif
                 }
                 // What people are watching now (#1110), under the viewer's own searches. The viewer can turn it
                 // off here and ask for it back in the same place (#3556).
@@ -1509,42 +1508,10 @@ struct GlobalSearchView: View {
     }
 
     #if !os(tvOS)
-    /// The idle chart fits more ranked titles on a phone or iPad (#4392). A narrow column or accessibility
-    /// text size keeps the original one-column list; history and typed suggestions always use that list.
-    @ViewBuilder private var trendingQueries: some View {
-        let items = trending.enumerated().map { (index, title) in (title, "\(index + 1).circle") }
-        #if os(iOS)
-        Group {
-            if trending.count >= 6, trendingWidth >= 320, !trendingTypeSize.isAccessibilitySize {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)], spacing: 0) {
-                    ForEach(Array(trending.enumerated()), id: \.offset) { index, title in
-                        Button { useHistory(title) } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "\(index + 1).circle")
-                                    .font(.body).foregroundStyle(.secondary).frame(width: 22)
-                                    .accessibilityHidden(true)
-                                Text(title).font(.body).lineLimit(2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .frame(minHeight: 48).frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: "\(index + 1). \(title)"))
-                    }
-                }
-                .glassSurface(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            } else {
-                queryList(items, removable: false)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trendingWidth = $0 }
-        #else
-        queryList(items, removable: false)
-        #endif
+    /// A single ranked column on iPad, including in Split View and Stage Manager.
+    private var trendingQueries: some View {
+        queryList(trending.enumerated().map { (index, title) in (title, "\(index + 1).circle") }, removable: false)
+            .accessibilityIdentifier("search.trending.singleColumn")
     }
 
     /// Searches to run with a tap: the recent ones (removable), suggestions, the chart.

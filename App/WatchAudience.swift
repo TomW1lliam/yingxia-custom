@@ -24,8 +24,10 @@ actor WatchAudienceReporter {
 
     /// From the player, on the main thread: returns at once.
     nonisolated func report(_ playback: TraktPlayback, progress: Double, final: Bool) {
+        #if !os(iOS)
         guard Incognito.shared.remembers, progress >= Self.minimumProgress else { return }
         Task { await send(playback, progress: progress, final: final) }
+        #endif
     }
 
     private func send(_ playback: TraktPlayback, progress: Double, final: Bool) async {
@@ -80,11 +82,16 @@ actor WatchAudienceReporter {
     private var flush: Task<Void, Never>?
 
     func entry(_ work: String) -> Entry {
+        #if os(iOS)
+        // Do not even restore old viewer avatars from disk.
+        return Entry()
+        #else
         if let entry = entries[work] { return entry }
         let entry = Entry()
         entry.summary = keptLineups().last { $0.work == work }?.summary
         entries[work] = entry
         return entry
+        #endif
     }
 
     private func keptLineups() -> [Saved] {
@@ -112,6 +119,7 @@ actor WatchAudienceReporter {
 
     /// A cover with this title is on screen: its line-up comes with the next batch unless it is fresh.
     func want(_ work: String) {
+        #if !os(iOS)
         if let at = fetched[work], Date().timeIntervalSince(at) < Self.freshFor { return }
         guard !wanted.contains(work) else { return }
         wanted.append(work)
@@ -121,6 +129,7 @@ actor WatchAudienceReporter {
             try? await Task.sleep(for: .milliseconds(200))
             await self?.run()
         }
+        #endif
     }
 
     /// After the viewer's own report: the next cover asks again, now with them in it.

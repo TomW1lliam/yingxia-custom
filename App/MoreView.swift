@@ -55,7 +55,7 @@ struct PhoneTabs: Equatable {
     /// The sections of the iPad's sidebar (iOS 18 and later, full width), in the tab bar editor's order (#427).
     static func sidebar(stored: String, hiding hidden: [AppSection] = []) -> [AppSection] {
         let order = stored.isEmpty ? sidebarStandard : { let tabs = PhoneTabs(stored: stored); return tabs.bar + tabs.more }()
-        return order.filter { !phoneOnly.contains($0) && !hidden.contains($0) }
+        return order.filter { !phoneOnly.contains($0) && !hidden.contains($0) && !AppSection.customExcluded.contains($0) }
     }
 
     init(stored: String) {
@@ -93,7 +93,7 @@ struct PhoneTabs: Equatable {
     /// A full bar fills every place: opening iPhone Duo moves the top of More into its wider side bar, and closing
     /// it moves them back.
     func arranged(slots: Int, hiding hidden: [AppSection] = []) -> PhoneTabs {
-        let all = (bar + more).filter { !hidden.contains($0) }
+        let all = (bar + more).filter { !hidden.contains($0) && !AppSection.customExcluded.contains($0) }
         let places = bar.count < Self.barSlots || trimmed ? min(bar.count, slots) : slots
         return PhoneTabs(bar: Array(all.prefix(places)), more: Array(all.dropFirst(places)))
     }
@@ -157,8 +157,8 @@ extension AppSection {
     /// Sections a long-press tab shortcut can open (#9361): places one browses from, plus Search, History and Settings.
     /// Switches and system tabs (More, Incognito, Now Playing, RSS, website tabs) are not destinations.
     static let longPressTargets: [AppSection] = [
-        .home, .discover, .live, .search, .music, .manga, .novels, .sites,
-        .files, .history, .favorites, .downloads, .messages, .settings, .podcasts, .audiobooks,
+        .home, .discover, .live, .search, .sites,
+        .files, .history, .favorites, .downloads, .settings,
     ]
 
     /// The SF Symbol the tab bar, the sidebar and the System Symbols tiles draw: the one picked in Edit Tab Bar › Icons
@@ -286,9 +286,6 @@ struct MoreView: View {
     @AppStorage(PhoneTabs.storageKey) private var storedTabs = ""
     /// Tiles or one list of rows (#2849); remembered.
     @AppStorage(Self.layoutKey) private var layout = MoreLayout.tiles
-    // These two libraries notify about changes but are not Observable. Keep only their counts, not copies of the entries.
-    @State private var musicExtensionCount = 0
-    @State private var musicServerCount = 0
     /// Whether the Favorites page shows the movies starred on Discover, and so counts them (#6854).
     @StoredSetting("favorites.discoverMovies") private var showsDiscoverMovies = false
     static let layoutKey = "more.layout"
@@ -298,7 +295,7 @@ struct MoreView: View {
     private var slots: Int { PhoneTabs.slots(horizontal: horizontalSizeClass, vertical: verticalSizeClass) }
 
     var body: some View {
-        let tabs = Festivals.shared.placing(PhoneTabs(stored: storedTabs).arranged(slots: slots, hiding: store.hiddenSections), slots: slots)
+        let tabs = PhoneTabs(stored: storedTabs).arranged(slots: slots, hiding: store.hiddenSections)
         ScrollView {
             VStack(spacing: 12) {
                 if layout == .list {
@@ -322,8 +319,6 @@ struct MoreView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                // Send Feedback, which otherwise sits at the bottom of Settings (#10044).
-                MoreFeedbackEntry(list: layout == .list)
             }
             .pageContainer()
         }
@@ -335,16 +330,6 @@ struct MoreView: View {
         // not the modifier), so this may not help a reporter on 26.1+.
         .musicPlayerInset()
         .screenTitle(L10n.text("More"))
-        .onAppear {
-            musicExtensionCount = MusicExtensionLibrary.shared.extensions.count
-            musicServerCount = MusicServerLibrary.shared.servers.count
-        }
-        .onReceive(NotificationCenter.default.publisher(for: MusicExtensionLibrary.changed)) { _ in
-            musicExtensionCount = MusicExtensionLibrary.shared.extensions.count
-        }
-        .onReceive(NotificationCenter.default.publisher(for: MusicServerLibrary.changed)) { _ in
-            musicServerCount = MusicServerLibrary.shared.servers.count
-        }
         #if !os(macOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -453,32 +438,12 @@ struct MoreView: View {
         switch section {
         case .messages: announcements.all.count
         case .sites: store.subscription.map { store.orderedSites($0).count }
-        case .music: musicSourceCount
-        case .podcasts: store.podcasts.shows.count
-        case .audiobooks: audiobookCount
-        // Count actual installed comic sources and loaded, deduplicated book sources, not the lists advertising them.
-        case .manga: MangaStore.shared.sources.count
-        case .novels: NovelStore.shared.sources.count
         case .history: store.visibleHistory.count
         // The starred Discover movies count too while they show on the Favorites page (#6854).
         case .favorites: store.visibleFavorites.count + (showsDiscoverMovies ? store.followedTitles.titles.count : 0)
-        case .downloads:
-            // The Offline Cache page counts videos, songs and comic chapters together. The More tile used to
-            // show only videos, so a cache holding just one downloaded song read as 0 (#6195).
-            DownloadLibrary.shared.items.count + MusicDownloadLibrary.shared.items.count + Self.cachedComics
+        case .downloads: DownloadLibrary.shared.items.count
         default: nil
         }
-    }
-
-    /// Same kinds as the Music section of Sources: configured providers, including those switched off,
-    /// not suggestions, local songs or folders. The active subscription supplies channels and marked spiders;
-    /// the other music libraries stay device-wide, as on their own pages.
-    private var musicSourceCount: Int {
-        // CloudMusic and MusicSpiders hold snapshots set by Store when the subscription or source marks change.
-        let _ = store.subscriptionRevision
-        let _ = store.sourceKindsRevision
-        return (CloudMusic.current?.channels.count ?? 0) + store.lxSources.count + musicExtensionCount
-            + MusicSpiders.shared.all.count + musicServerCount
     }
 
     private static var cachedComics: Int {

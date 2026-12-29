@@ -233,6 +233,14 @@ struct DiscoverSearchView: View {
                 Button { model.clearHistory() } label: { Image(systemName: "trash").font(.system(size: 13)).foregroundStyle(.secondary) }
                     .accessibilityLabel(L10n.text("Clear Search History"))
             }.padding(.horizontal, 16)
+            #if os(iOS)
+            SearchHistoryTags(queries: model.history, search: { text in
+                query = text
+                focused = false
+                model.remember(text)
+            }, remove: model.removeHistory)
+            .padding(.horizontal, 16)
+            #else
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(model.history, id: \.self) { text in
@@ -240,6 +248,7 @@ struct DiscoverSearchView: View {
                     }
                 }.padding(.horizontal, 16)
             }.scrollIndicators(.hidden)
+            #endif
         }
     }
     @ViewBuilder private func results(_ group: DiscoverSearchGroup, kind: TMDBCatalog.SearchKind, width: CGFloat) -> some View {
@@ -520,6 +529,11 @@ struct DiscoverSearchGroup {
         guard !keyword.isEmpty, Incognito.remembers else { return }
         history.removeAll { $0.caseInsensitiveCompare(keyword) == .orderedSame }; history.insert(String(keyword.prefix(100)), at: 0)
         history = Array(history.prefix(12)); Profiles.shared.currentDefaults.set(history, forKey: "discover.search.keywords")
+    }
+    func removeHistory(_ keyword: String) {
+        history.removeAll { $0 == keyword }
+        if history.isEmpty { Profiles.shared.currentDefaults.removeObject(forKey: "discover.search.keywords") }
+        else { Profiles.shared.currentDefaults.set(history, forKey: "discover.search.keywords") }
     }
     func clearHistory() { history = []; Profiles.shared.currentDefaults.removeObject(forKey: "discover.search.keywords") }
     func rememberOpened(_ item: TMDBCatalog.Item) {

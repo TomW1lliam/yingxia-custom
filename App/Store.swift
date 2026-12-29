@@ -780,7 +780,12 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         sourceOrder = SourceOrder(defaults: library.playback)
         sourceFolders = SourceFolders(defaults: library.playback)
         sourceAliases = SourceAliases(defaults: library.playback)
+        #if os(iOS)
+        // Keep local profiles, WebDAV backup and provider sign-ins; no app library iCloud sync.
+        cloudSync = nil
+        #else
         cloudSync = defaults === UserDefaults.standard && !Self.isolated(defaults) ? CloudSync() : nil
+        #endif
         podcasts = PodcastLibrary(store: defaults === UserDefaults.standard && !Self.isolated(defaults) ? Self.openPodcastStore() : nil)
         let profileFavorites = Favorites(defaults: Self.qaLibraryDefaults(base: defaults) ?? library.defaults)
         favorites = profileFavorites
