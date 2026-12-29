@@ -20,5 +20,5 @@ jobs:
           /tmp/yingxia-cloud-share-tests
       - name: Parse the edited Apple UI and catalog files
         run: |
-          swiftc -frontend -parse Sources/TVCore/Catalog.swift Sources/TVCore/CloudShareCatalog.swift
-          swiftc -frontend -parse App/SitesView.swift App/CloudShareResultsView.swift
+          swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex Sources/TVCore/Catalog.swift Sources/TVCore/CloudShareCatalog.swift
+          swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/SitesView.swift App/CloudShareResultsView.swift
