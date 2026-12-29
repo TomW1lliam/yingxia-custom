@@ -23,10 +23,17 @@ jobs:
           swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex Sources/TVCore/Catalog.swift Sources/TVCore/CloudShareCatalog.swift
           swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/SitesView.swift App/CloudShareResultsView.swift App/RootView.swift App/MoreView.swift App/Store.swift App/SourcesLibraryView.swift App/TVBoxApp.swift App/SettingsView.swift App/AccountStore.swift
           swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/AudienceViews.swift App/WatchAudience.swift App/DiscoverView.swift App/DiscoverDetailView.swift App/DiscoveryView.swift App/DiscoverSearchView.swift App/SearchHistoryTags.swift App/CacheSettingsView.swift App/DownloadsView.swift App/Festivals.swift
+          swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/AssistantSubtitles.swift App/AudienceView.swift App/DiscoverCommented.swift App/DiscoverTitleNotes.swift App/FestivalViews.swift App/FollowNotifications.swift App/HomeView.swift App/WatchNowEditor.swift App/PlayerView.swift App/MusicIntents.swift App/WidgetGalleryQA.swift App/WidgetLinks.swift App/WidgetPublisher.swift App/BackupViews.swift Sources/TVCore/SubscriptionMerge.swift Sources/TVCore/BackupParts.swift Sources/TVCore/KokoroTokenizer.swift Sources/TVCore/KokoroVoice.swift Package.swift
       - name: Check packaging configuration
         run: |
-          for script in Scripts/build-custom-ipad.sh Scripts/build-apple-aether.sh Scripts/check-aether-frameworks.sh; do bash -n "$script"; done
+          for script in Scripts/build-custom-ipad.sh Scripts/build-apple-aether.sh Scripts/check-aether-frameworks.sh Scripts/build-apple-ffmpeg.sh Scripts/build-apple-libass.sh Scripts/build-custom-ipad-onnx.sh; do bash -n "$script"; done
           python3 Tests/Standalone/test_aether_xcframework.py
+          python3 Tests/Standalone/test_custom_ipad_scope.py
+          python3 Tests/Standalone/test_comment_avatar_scope.py
+          swiftc -swift-version 6 Sources/TVCore/CloudShareResults.swift Sources/TVCore/CloudShareCatalog.swift Tests/Standalone/CloudShareCatalogStandaloneTests.swift -o /tmp/yingxia-share-catalog
+          /tmp/yingxia-share-catalog
+          swiftc -swift-version 6 Sources/TVCore/LocalCacheFiles.swift Tests/Standalone/CustomCacheSweepTests.swift -o /tmp/yingxia-cache-scope
+          /tmp/yingxia-cache-scope
           AETHER=0 AETHER_SLICES=ios bash Scripts/build-apple-aether.sh
           test -f build/Aether/YXAether.xcframework/Info.plist
           if grep -q 'YingxiaWidgets-iOS' project.yml; then echo 'Unexpected widget target'; exit 1; fi
