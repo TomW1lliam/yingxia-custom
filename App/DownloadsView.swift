@@ -2065,8 +2065,8 @@ extension View {
     static func install() {
         #if os(iOS)
         DownloadLibrary.shared.onStart = { started() }
-        MusicDownloadLibrary.shared.onStart = { started() }
-        ComicDownloadLibrary.shared.onStart = { started() }
+        MusicDownloadLibrary.shared.pauseAll()
+        ComicDownloadLibrary.shared.pauseAll()
         #endif
     }
     static func enteredBackground() {
@@ -2079,19 +2079,13 @@ extension View {
     static func becameActive() {
         end()
         DownloadLibrary.shared.wake()
+        #if !os(iOS)
         MusicDownloadLibrary.shared.wake()
-        #if os(iOS)
-        ComicDownloadLibrary.shared.wake()
         #endif
         started()
     }
     static var hasWork: Bool {
-        if DownloadLibrary.shared.items.contains(where: \.isActive) || MusicDownloadLibrary.shared.items.contains(where: \.isActive) { return true }
-        #if os(iOS)
-        if ComicDownloadLibrary.shared.items.contains(where: \.isActive) { return true }
-        #endif
-        if !NovelStore.shared.cachingWork.isEmpty { return true }
-        return false
+        DownloadLibrary.shared.items.contains(where: \.isActive)
     }
     private static func suspend() {
         DownloadLibrary.shared.suspend()
@@ -2203,9 +2197,6 @@ extension View {
         guard let task else { return false }
         var fractions: [String: Double] = [:]
         for item in DownloadLibrary.shared.items where item.status == .queued || item.isActive { fractions["v" + item.id] = item.fraction }
-        for item in MusicDownloadLibrary.shared.items where item.status == .queued || item.isActive { fractions["m" + item.id] = item.fraction }
-        for item in ComicDownloadLibrary.shared.items where item.status == .queued || item.isActive { fractions["c" + item.id] = item.fraction }
-        for entry in NovelStore.shared.cachingWork { fractions[entry.id] = entry.work.fraction }
         guard !fractions.isEmpty else {
             task.progress.completedUnitCount = task.progress.totalUnitCount
             finish(success: true)
@@ -2238,16 +2229,10 @@ extension View {
 
     /// The download running now (else the next one waiting), as the progress names it.
     private static func current() -> String? {
-        let videos = DownloadLibrary.shared.items, songs = MusicDownloadLibrary.shared.items
+        let videos = DownloadLibrary.shared.items
         if let item = videos.first(where: \.isActive) ?? videos.first(where: { $0.status == .queued }) {
             return item.displayName
         }
-        if let song = songs.first(where: \.isActive) ?? songs.first(where: { $0.status == .queued }) { return song.track.title }
-        let comics = ComicDownloadLibrary.shared
-        if let chapter = comics.items.first(where: \.isActive) ?? comics.items.first(where: { $0.status == .queued }) {
-            return [comics.comic(id: chapter.comic)?.comic.title, chapter.chapter.isEmpty ? nil : chapter.title].compactMap { $0 }.joined(separator: " · ")
-        }
-        if let novel = NovelStore.shared.cachingWork.first, !novel.work.name.isEmpty { return novel.work.name }
         return nil
     }
 }
