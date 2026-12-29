@@ -45,3 +45,17 @@ private func makeVideo(_ id: String, _ name: String, share: String, updated: Str
         #expect(result?.video(for: first)?.isFolder == true)
     }
 }
+
+@Test func nestedCategoryMetadataPreservesOriginalIDs() {
+    let fields: [String: JSONValue] = [
+        "vod_id": .string("video-token"),
+        "vod_name": .string("Fixture film"),
+        "cate": .object(["id": .string("category-token"), "filters": .object(["quality": .string("4k")])])
+    ]
+    let video = Video(json: fields, origin: origin)!
+    #expect(video.isFolder)
+    #expect(video.id == "video-token")
+    #expect(video.folderTarget?.id == "category-token")
+    #expect(video.folderTarget?.filters == ["quality": "4k"])
+    #expect(video.opened(as: "alternate-video").folderTarget == video.folderTarget)
+}
