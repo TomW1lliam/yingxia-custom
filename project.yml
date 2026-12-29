@@ -304,12 +304,6 @@ targets:
       - path: Config/AppIcons.xcassets
       - path: Config/iOS/PrivacyInfo.xcprivacy
         buildPhase: resources
-      # The widgets' views and buttons (Docs/widgets.md): the app runs their music intents and draws them for QA.
-      - path: Widgets/Shared
-      - path: Widgets/Resources
-    dependencies:
-      - package: TVCore
-        product: WidgetData
     postBuildScripts:
       - name: Embed on-device Java runtime
         script: |
@@ -326,9 +320,6 @@ targets:
         basedOnDependencyAnalysis: false
       - name: Embed on-device Node runtime
         script: '"$SRCROOT/Scripts/embed-node-mobile.sh"'
-        basedOnDependencyAnalysis: false
-      - name: Embed ThreeRT for the yearly recap
-        script: '"$SRCROOT/Scripts/embed-threert.sh"'
         basedOnDependencyAnalysis: false
     settings:
       HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/build/AppleRuntime/$(PLATFORM_NAME)/include
