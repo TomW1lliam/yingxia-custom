@@ -1,3 +1,4 @@
+#if !os(iOS)
 import Foundation
 import WidgetData
 
@@ -144,3 +145,4 @@ public enum WidgetItems {
         }
     }
 }
+#endif
