@@ -40,8 +40,8 @@ struct WatchNowLayoutGroups: View {
         let site: (String) -> Site? = { id in
             sites[id] ?? WatchNowLayout.parseCustom(id).flatMap { sites[$0.sourceRow] }
         }
-        let rows = all.filter { HomeSection(rawValue: $0) != nil || site($0) != nil }
-        let unseen = all.filter { HomeSection(rawValue: $0) == nil && site($0) == nil }
+        let rows = all.filter { HomeSection.rowIDs.contains($0) || site($0) != nil }
+        let unseen = all.filter { !rows.contains($0) }
         let save: ([String]) -> Void = { layout.reorder($0 + unseen) }
         SettingsGroup(footer: L10n.text("Up Next fills the top of Watch Now with what you were watching last.")) {
             HomeSectionToggle(section: .upNext)
