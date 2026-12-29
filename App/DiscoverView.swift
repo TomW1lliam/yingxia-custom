@@ -355,8 +355,6 @@ struct DiscoverView: View {
     /// Scrolled past the hero's foot: on the Mac the toolbar's scroll edge comes back.
     @State private var pastHero = false
     #if !os(tvOS)
-    /// Who watched the hero's title, for the toolbar's faces.
-    @State private var heroAudience: Audience.Summary?
     /// A refresh from the toolbar is under way (#6393): the button stays out of reach until it lands.
     @State private var refreshingCovers = false
     #endif
@@ -572,20 +570,6 @@ struct DiscoverView: View {
         }
         #else
         .toolbar {
-            #if !os(iOS)
-            // Who watched the title on the cover, at the top left while the cover shows; opens its Audience page.
-            // A toolbar item, not drawn on the cover: the cover runs under the bars, where the system blurs it.
-            if audienceLineupsVisible, visible(.hero), !pastHero, let item = heroItem, let summary = heroAudience, !summary.people.isEmpty {
-                ToolbarItem(placement: Self.audiencePlacement) {
-                    RouteLink { AudienceView(item: item) } label: {
-                        AudienceStack(summary: summary, size: 26, ring: .white.opacity(0.9))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(AudienceRow.caption(summary))
-                    .accessibilityIdentifier("discover.hero.audience")
-                }
-            }
-            #endif
             // Also at the foot of the page; up here it is found without scrolling to the end (#3663).
             ToolbarItem(placement: .primaryAction) {
                 Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
@@ -608,12 +592,6 @@ struct DiscoverView: View {
         }
         #endif
         .modifier(DiscoverSearchPresentation(isPresented: $searchShown))
-        #if !os(tvOS) && !os(iOS)
-        // A toolbar doesn't observe the line-up itself: this hands it over, and the page's state redraws the toolbar.
-        .background {
-            if audienceLineupsVisible, let key = heroItem?.key { AudienceReader(work: key) { heroAudience = $0 }.id(key) }
-        }
-        #endif
         #if os(tvOS)
         .ignoresSafeArea()
         #else
@@ -691,18 +669,6 @@ struct DiscoverView: View {
             }
         }
     }
-
-    /// The title the hero shows.
-    private var heroItem: TMDBCatalog.Item? {
-        let key = heroState.id ?? hero.first?.key
-        return hero.first { $0.key == key }
-    }
-
-    #if os(iOS)
-    private static var audiencePlacement: ToolbarItemPlacement { .topBarLeading }
-    #else
-    private static var audiencePlacement: ToolbarItemPlacement { .navigation }
-    #endif
 
     #if !os(tvOS)
     /// Asks every feed for its covers again, the same as pulling the page down (#6393).
@@ -1622,8 +1588,6 @@ private struct DiscoverHeroCarousel: View {
         }
         .animation(.easeOut(duration: 0.3), value: state.trailerPlaying)
         .frame(height: height)
-        // On tvOS who watched the title on show follows its scores (DiscoverTVHeroPager); elsewhere the faces are a
-        // toolbar item (DiscoverView.heroAudience).
     }
 
     #if os(macOS)
@@ -2074,8 +2038,6 @@ struct DiscoverTile: View {
                 .overlay { PosterImage(url: landscape ? item.backdrop ?? item.poster : item.poster) }
                 .posterClip(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
-                // The latest three people who watched it (App/AudienceViews.swift).
-                .overlay(alignment: .bottomLeading) { AudienceCoverBadge(work: item.key, size: landscape ? 18 : 20).padding(6) }
                 .zoomCover(cornerRadius: 12)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.displayName).font(.system(size: DiscoverLayout.caption)).lineLimit(1)
@@ -2215,7 +2177,6 @@ private struct DiscoverTVCollection: View {
     private func tile(_ item: TMDBCatalog.Item) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             PosterImage(url: item.backdrop ?? item.poster).frame(width: 263, height: 148)
-                .overlay(alignment: .bottomLeading) { AudienceCoverBadge(work: item.key, size: 26).padding(8) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.displayName).font(.system(size: 29))
                 HStack(spacing: 6) {
@@ -2295,7 +2256,6 @@ struct DiscoverTVGrid<Chips: View, Footer: View>: View {
         let line = caption?(item) ?? item.date ?? item.year.map(String.init) ?? " "
         return VStack(spacing: 5) {
             PosterImage(url: item.poster).frame(width: 224, height: 336)
-                .overlay(alignment: .bottomLeading) { AudienceCoverBadge(work: item.key, size: 34).padding(10) }
             VStack(spacing: 0) {
                 Text(item.displayName).font(.system(size: 29))
                 Text(line).font(.system(size: 23, weight: .medium)).foregroundStyle(.white.opacity(0.5))
@@ -2839,7 +2799,6 @@ private struct DoubanTile: View {
         #if os(tvOS)
         VStack(spacing: 5) {
             PosterImage(url: item.cover).frame(width: DiscoverLayout.posterWidth, height: DiscoverLayout.posterWidth * 1.5)
-                .overlay(alignment: .bottomLeading) { DoubanAudienceBadge(item: item, size: 34).padding(10) }
             VStack(spacing: 0) {
                 Text(ContentText.display(item.title)).font(.system(size: DiscoverLayout.caption))
                 DoubanCaption(item: item, factsColor: .white.opacity(0.5))
@@ -2851,7 +2810,6 @@ private struct DoubanTile: View {
                 .overlay { PosterImage(url: item.cover) }
                 .posterClip(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
-                .overlay(alignment: .bottomLeading) { DoubanAudienceBadge(item: item, size: 20).padding(6) }
                 .zoomCover(cornerRadius: 12)
             VStack(alignment: .leading, spacing: 1) {
                 Text(ContentText.display(item.title)).font(.system(size: DiscoverLayout.caption)).lineLimit(1)
@@ -2866,26 +2824,11 @@ private struct DoubanTile: View {
     }
 }
 
-/// A Douban cover's line-up, as TMDB covers have (`AudienceCoverBadge`), once the TMDB Worker gives its TMDB title.
+/// Compatibility placeholder for older callers; catalog posters are film-only.
 struct DoubanAudienceBadge: View {
     let item: DoubanCatalog.Item
     let size: CGFloat
-    @State private var entry: DoubanMatchStore.Entry
-
-    init(item: DoubanCatalog.Item, size: CGFloat) {
-        self.item = item
-        self.size = size
-        _entry = State(initialValue: DoubanMatchStore.shared.entry(item.id))
-    }
-
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            if audienceLineupsVisible, let work = entry.match?.key { AudienceCoverBadge(work: work, size: size) }
-        }
-        .onAppear { if audienceLineupsVisible { DoubanMatchStore.shared.want(item) } }
-        .onChange(of: audienceLineupsVisible) { _, visible in if visible { DoubanMatchStore.shared.want(item) } }
-        .allowsHitTesting(false)
-    }
+    var body: some View { EmptyView() }
 }
 
 /// A whole Douban list, as Discover's See All pages: Douban's lists run to a few hundred titles, 30 at a time.
