@@ -4,9 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PHASE="${1:-all}"
-case "$PHASE" in all|dependencies|app) ;; *) echo "usage: $0 [all|dependencies|app]" >&2; exit 2 ;; esac
+case "$PHASE" in all|dependencies|native|aether|app) ;; *) echo "usage: $0 [all|dependencies|native|aether|app]" >&2; exit 2 ;; esac
 
-export AETHER="${AETHER:-0}"
+export AETHER="${AETHER:-1}"
+export AETHER_SLICES="${AETHER_SLICES:-ios}"
 export JOBS="${JOBS:-2}"
 export COMPILE_CACHE="${COMPILE_CACHE:-0}"
 export MPV_SLICES="${MPV_SLICES:-ios}"
@@ -15,7 +16,7 @@ OUT="$PWD/build/custom-ipad"
 DERIVED="$OUT/DerivedData"
 
 if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
-  echo "This baseline requires an Apple-silicon macOS runner." >&2
+  echo "This custom iPad build requires an Apple-silicon macOS runner." >&2
   exit 1
 fi
 xcodebuild -version
@@ -27,7 +28,7 @@ run() {
   "$@"
   df -h .
 }
-if [ "$PHASE" != app ]; then
+if [ "$PHASE" = all ] || [ "$PHASE" = dependencies ] || [ "$PHASE" = native ]; then
 run Scripts/build-java-host.sh
 run Scripts/build-script-host.sh
 run Scripts/build-python-host.sh
@@ -47,9 +48,12 @@ run Scripts/build-apple-ffmpeg.sh
 run Scripts/build-apple-libass.sh
 run Scripts/build-apple-sherpa-onnx.sh
 run Scripts/build-apple-mpv.sh
-run Scripts/build-apple-aether.sh
 fi
-if [ "$PHASE" = dependencies ]; then exit 0; fi
+# Run Aether separately in CI, after the native caches have been saved. AETHER=0 still creates Xcode stand-ins.
+if [ "$PHASE" = all ] || [ "$PHASE" = dependencies ] || [ "$PHASE" = aether ]; then
+  run Scripts/build-apple-aether.sh
+fi
+case "$PHASE" in dependencies|native|aether) exit 0 ;; esac
 run xcodegen generate
 run Scripts/xcodebuild-cached.sh -project TVBox.xcodeproj -scheme TVBox-iOS \
   -configuration Debug -destination 'generic/platform=iOS' \

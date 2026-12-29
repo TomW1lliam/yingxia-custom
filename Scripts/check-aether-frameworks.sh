@@ -66,6 +66,9 @@ for name in $names; do
   [ -f "$plist" ] || fail "$name.framework has no Info.plist (an empty AETHER=0 stand-in?)"
   binary=$framework/$(plutil -extract CFBundleExecutable raw "$plist")
   [ -s "$binary" ] || fail "$name.framework has no binary"
+  if [ "${AETHER_SLICES:-all}" = ios ]; then
+    xcrun lipo -verify_arch arm64 "$binary" || fail "$name.framework lacks the iPad ARM64 device architecture"
+  fi
   if [ "$mac" = 0 ]; then
     declared=$(plutil -extract MinimumOSVersion raw "$plist" 2>/dev/null) || fail "$name.framework has no MinimumOSVersion"
     newer "$declared" "$appmin" && fail "$name.framework declares MinimumOSVersion $declared, newer than the app's $appmin (ITMS-90208)"

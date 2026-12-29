@@ -11,6 +11,7 @@ on:
       - 'Runtime/**'
       - 'Config/**'
       - 'Vendor/**'
+      - 'Packages/AetherBridge/**'
       - 'Widgets/**'
       - 'project.yml'
       - 'Package.swift'
@@ -18,10 +19,10 @@ on:
   workflow_dispatch:
     inputs:
       aether:
-        description: 'Also build the optional Aether playback engine'
+        description: 'Include AetherEngine alongside AVPlayer and MPV (disable for fallback builds)'
         type: boolean
         required: false
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -36,7 +37,8 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 350
     env:
-      AETHER: ${{ (github.event_name == 'workflow_dispatch' && inputs.aether) && '1' || '0' }}
+      AETHER: ${{ (github.event_name != 'workflow_dispatch' || inputs.aether) && '1' || '0' }}
+      AETHER_SLICES: ios
       JOBS: '2'
       COMPILE_CACHE: '0'
       DISCARD_JVM_WORK: '1'
@@ -80,7 +82,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/custom-ipad
-          bash Scripts/build-custom-ipad.sh dependencies 2>&1 | tee build/custom-ipad/build.log
+          bash Scripts/build-custom-ipad.sh native 2>&1 | tee build/custom-ipad/build.log
       - name: Cache completed native frameworks before app compilation
         if: steps.native-cache.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -92,6 +94,25 @@ jobs:
             ~/Library/Caches/tvbox-mpv/*/MPV.xcframework
             ~/Library/Caches/tvbox-sherpa-onnx/*/SherpaOnnx.xcframework
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Restore AetherEngine device frameworks
+        if: env.AETHER == '1'
+        id: aether-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/Library/Caches/tvbox-aether/*/*.xcframework
+          key: ipad-aether-ios-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('Scripts/build-apple-aether.sh', 'Scripts/copy-aether-xcframework.py', 'Packages/AetherBridge/**', 'Vendor/Aether/Patches/**') }}
+      - name: Build AetherEngine for iPad ARM64 or prepare disabled stand-ins
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Scripts/build-custom-ipad.sh aether 2>&1 | tee -a build/custom-ipad/build.log
+      - name: Cache completed AetherEngine frameworks
+        if: env.AETHER == '1' && steps.aether-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/tvbox-aether/*/*.xcframework
+          key: ${{ steps.aether-cache.outputs.cache-primary-key }}
       - name: Compile custom app and verify unsigned device IPA
         shell: bash
         run: |

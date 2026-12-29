@@ -84,6 +84,10 @@ differs in that it never encodes the picture again and does Dolby Vision Profile
   per iOS / tvOS slice (1.3 MB on the universal Mac one). Xcode doesn't rebuild a dependency when only its traits
   change, so `build-apple-aether.sh` keeps a DerivedData per `Package.swift`.
 
+## Device-only custom iPad build
+
+The custom unsigned iPad workflow uses `AETHER=1` by default and sets `AETHER_SLICES=ios` to build only the ARM64 iOS device framework and retain only the matching FFmpegBuild device slices. The regular upstream script still defaults to `all` for iOS, macOS and tvOS builds. The Aether frameworks have a separate scope-specific cache, restored and saved after the regular native media dependency cache has been saved. The workflow's manual **aether** toggle can still produce a fallback build without Aether. The app keeps its normal Automatic, AVPlayer and mpv choices and the existing Aether failure fallback; no default player preference is forced.
+
 ## Building without AetherEngine (`AETHER=0`)
 
 `AETHER=0` in the environment (or as an Xcode build setting) builds an app without AetherEngine:

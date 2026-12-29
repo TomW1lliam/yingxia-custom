@@ -25,5 +25,8 @@ jobs:
           swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/AudienceViews.swift App/WatchAudience.swift App/DiscoverView.swift App/DiscoverDetailView.swift App/DiscoveryView.swift App/DiscoverSearchView.swift App/SearchHistoryTags.swift App/CacheSettingsView.swift App/DownloadsView.swift App/Festivals.swift
       - name: Check packaging configuration
         run: |
-          bash -n Scripts/build-custom-ipad.sh
+          for script in Scripts/build-custom-ipad.sh Scripts/build-apple-aether.sh Scripts/check-aether-frameworks.sh; do bash -n "$script"; done
+          python3 Tests/Standalone/test_aether_xcframework.py
+          AETHER=0 AETHER_SLICES=ios bash Scripts/build-apple-aether.sh
+          test -f build/Aether/YXAether.xcframework/Info.plist
           if grep -q 'YingxiaWidgets-iOS' project.yml; then echo 'Unexpected widget target'; exit 1; fi
