@@ -1,0 +1,89 @@
+name: Build unsigned iPad baseline
+
+on:
+  push:
+    branches: [custom-ios]
+    paths:
+      - '.github/workflows/custom-ipad.yml'
+      - 'Scripts/**'
+      - 'App/**'
+      - 'Sources/**'
+      - 'Runtime/**'
+      - 'Config/**'
+      - 'Vendor/**'
+      - 'Widgets/**'
+      - 'project.yml'
+      - 'Package.swift'
+      - 'Package.resolved'
+  workflow_dispatch:
+    inputs:
+      aether:
+        description: 'Also build the optional Aether playback engine'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipad-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.ref_name == 'custom-ios'
+    runs-on: xcode-27
+    timeout-minutes: 350
+    env:
+      AETHER: ${{ (github.event_name == 'workflow_dispatch' && inputs.aether) && '1' || '0' }}
+      JOBS: '2'
+      COMPILE_CACHE: '0'
+      DISCARD_JVM_WORK: '1'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Checkout selected development commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Java 19
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '19'
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install native build tools
+        run: |
+          brew install xcodegen uv autoconf automake libtool pkgconf make cmake maven nasm
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          xcodebuild -version
+          df -h .
+      - name: Build and verify unsigned device IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/custom-ipad
+          bash Scripts/build-custom-ipad.sh 2>&1 | tee build/custom-ipad/build.log
+      - name: Upload unsigned IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yingxia-Custom-baseline-unsigned
+          path: |
+            build/custom-ipad/Yingxia-Custom-baseline-unsigned.ipa
+            build/custom-ipad/commit.txt
+            build/custom-ipad/sha256.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPad-baseline-build-log
+          path: build/custom-ipad/build.log
+          if-no-files-found: ignore
+          retention-days: 7
