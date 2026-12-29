@@ -4,7 +4,10 @@ import TVCore
 @main struct TVBoxApp: App {
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
-    @State private var store = Store.shared
+    @State private var store: Store = {
+        CustomOtherCache.finishBeforeLaunch()
+        return Store.shared
+    }()
     #else
     @State private var store = Store()
     #endif
