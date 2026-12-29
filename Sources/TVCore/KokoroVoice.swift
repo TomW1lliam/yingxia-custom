@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
-#if canImport(SherpaOnnxC) && arch(arm64)
+#if !os(iOS) && canImport(SherpaOnnxC) && arch(arm64)
 import SherpaOnnxC
 #endif
 
@@ -13,7 +13,7 @@ import SherpaOnnxC
 public enum Kokoro {
     /// Whether this build can run the model: iPhone, iPad and Apple silicon Macs, not Apple TV or the Intel slice.
     public static var isAvailable: Bool {
-        #if canImport(SherpaOnnxC) && arch(arm64)
+        #if !os(iOS) && canImport(SherpaOnnxC) && arch(arm64)
         true
         #else
         false
@@ -42,7 +42,7 @@ public enum Kokoro {
     static let supportFiles = ["voices.bin", "tokens.txt", "lexicon-zh.txt", "lexicon-us-en.txt", "number-zh.fst", "date-zh.fst", "phone-zh.fst"]
 }
 
-#if canImport(SherpaOnnxC) && arch(arm64)
+#if !os(iOS) && canImport(SherpaOnnxC) && arch(arm64)
 /// One loaded Kokoro model. Loading takes about a second and some 200 MB; synthesis runs one sentence at a time, on the
 /// caller's thread, so callers keep it off the main thread.
 public final class KokoroVoice: @unchecked Sendable {
