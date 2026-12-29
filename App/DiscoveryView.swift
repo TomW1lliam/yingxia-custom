@@ -1997,6 +1997,9 @@ struct RecommendationsView: View {
     @State private var revision = 0
     @State private var forceRefresh = false
     @State private var choosingSource = false
+    #if os(iOS)
+    @State private var sourcePickerQuery = ""
+    #endif
     /// A source's page opened from its long-press menu, outside a stack that takes `openRoute`.
     @State private var openedSource: Route?
     #if os(tvOS)
@@ -2025,6 +2028,14 @@ struct RecommendationsView: View {
     }
     /// `model.resets`: the store resets the model when it rebuilds the subscription, which drops a load in flight.
     private var requestID: String { "\(config.origin)|\(config.importedAt)|\(site?.key ?? "")|\(revision)|\(model.resets)" }
+
+    private var usesSourcePicker: Bool {
+        #if os(iOS)
+        true
+        #else
+        openRoute != nil
+        #endif
+    }
 
     private var recommendationControls: some View {
         HStack(spacing: 12) {
@@ -2137,10 +2148,17 @@ struct RecommendationsView: View {
     /// button did not do what its name promised (#9918, as the comics page's in #9914).
     private func sourcePickerButton(_ site: Site) -> some View {
         HStack(spacing: 8) {
-            Button { pickSource(site) } label: {
+            Button {
+                #if os(iOS)
+                sourcePickerQuery = ""
+                choosingSource = true
+                #else
+                pickSource(site)
+                #endif
+            } label: {
                 HStack(spacing: 6) {
                     Text(site.name).lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 14).frame(height: SourceStrip.controlSize)
@@ -2153,7 +2171,12 @@ struct RecommendationsView: View {
             .accessibilityLabel(L10n.text("Recommendation Source"))
             .accessibilityValue(site.name)
             .accessibilityIdentifier("recommendations.switch")
-            #if os(macOS)
+            #if os(iOS)
+            .popover(isPresented: $choosingSource, arrowEdge: .top) {
+                recommendationSourceDropdown(current: site)
+                    .presentationCompactAdaptation(.popover)
+            }
+            #elseif os(macOS)
             .help(L10n.text("Recommendation Source"))
             #endif
             Button { openSite(site) } label: {
@@ -2170,6 +2193,85 @@ struct RecommendationsView: View {
             .fixedSize()
             .accessibilityIdentifier("recommendations.open")
         }
+    }
+    #endif
+
+    #if os(iOS)
+    /// A scrollable, searchable dropdown for every available video recommendation source. It is attached
+    /// to the current source, not an extra navigation page, and does not load a source until tapped.
+    private func recommendationSourceDropdown(current: Site) -> some View {
+        let query = sourcePickerQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates = sites.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L10n.text("Recommendation Source")).font(.headline)
+                Spacer()
+                Text(candidates.count, format: .number).font(.subheadline).foregroundStyle(.secondary)
+                Button { choosingSource = false } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.text("Close"))
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(L10n.text("Search"), text: $sourcePickerQuery)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("recommendations.sourceSearch")
+                if !sourcePickerQuery.isEmpty {
+                    Button { sourcePickerQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.text("Clear"))
+                }
+            }
+            .padding(10)
+            .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+            if candidates.isEmpty {
+                Text(L10n.text("No Results")).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(candidates) { candidate in
+                                Button {
+                                    if current.key != candidate.key { choose(candidate) }
+                                    choosingSource = false
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Text(candidate.name).multilineTextAlignment(.leading)
+                                            .foregroundStyle(.primary)
+                                        Spacer(minLength: 4)
+                                        if candidate.key == current.key {
+                                            Image(systemName: "checkmark").fontWeight(.semibold)
+                                                .foregroundStyle(Brand.accent)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .frame(minHeight: 44)
+                                    .background(candidate.key == current.key ? Color.primary.opacity(0.07) : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 9))
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(candidate.key == current.key ? .isSelected : [])
+                                .accessibilityIdentifier("recommendations.source." + candidate.key)
+                                .id(candidate.key)
+                            }
+                        }
+                    }
+                    .onAppear {
+                        if query.isEmpty { proxy.scrollTo(current.key, anchor: .center) }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(idealWidth: 350, maxWidth: 380, idealHeight: 500, maxHeight: 520)
+        .accessibilityIdentifier("recommendations.sourceDropdown")
     }
     #endif
 
@@ -2195,6 +2297,7 @@ struct RecommendationsView: View {
     /// Leaving this source drops its open category before the new home loads.
     private func choose(_ candidate: Site) {
         category = nil
+        categoryFilters = [:]
         sourceKey = candidate.key
         revision = 0
         forceRefresh = false
@@ -2206,7 +2309,7 @@ struct RecommendationsView: View {
             #if os(tvOS)
             recommendationControls.tvFocusSection()
             #else
-            if fixedSite == nil, let site, sites.count > 1, openRoute != nil {
+            if fixedSite == nil, let site, sites.count > 1, usesSourcePicker {
                 HStack(spacing: 10) {
                     sourcePickerButton(site)
                     Spacer(minLength: 0)
@@ -2396,7 +2499,7 @@ struct RecommendationsView: View {
         VStack(alignment: .leading, spacing: 30) {
             // One line: the source and its switch stand in for the heading (#997), with Refresh at the end.
             HStack(spacing: 8) {
-                if fixedSite == nil, let site, sites.count > 1, openRoute != nil {
+                if fixedSite == nil, let site, sites.count > 1, usesSourcePicker {
                     sourcePickerButton(site)
                 } else {
                     Text(L10n.text("Recommendations")).font(.system(size: DiscoverLayout.heading, weight: .semibold)).lineLimit(1)
