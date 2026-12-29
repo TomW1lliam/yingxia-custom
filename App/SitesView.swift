@@ -4269,6 +4269,9 @@ struct VideoDetailView: View {
     var embed: DetailEmbed? = nil
     /// Discover's title page: the details failed to load, so the page may try the next match (#2366).
     var onDetailFailed: (() -> Void)? = nil
+    /// A user-selected share can already carry its own episodes in the parent response.
+    var prefetchedResource: Video? = nil
+    var allowsShareGrouping = true
     #if !os(tvOS)
     /// The episode row's All sheet.
     @State private var showsAllEpisodes = false
@@ -4308,6 +4311,7 @@ struct VideoDetailView: View {
     @State private var resumed = false
     @State private var requestTask: Task<Void, Never>?
     @State private var detail: Video?
+    @State private var shareResults: CloudShareCatalogResult?
     /// Short labels (第1集) for lines whose episode names are file names, by episode id (#318). Display only.
     @State private var episodeLabels: [Episode.ID: String] = [:]
     /// Resolution and size read from file names (4K · 5.2G, #620), or their media badges, under the episodes' names.
@@ -4481,7 +4485,8 @@ struct VideoDetailView: View {
             // Boxed, as `watchEpisodes` below: unoptimized, each modifier under this Group kept a copy of the whole page's
             // type on the stack (290 KB for this getter alone), and turning the phone (which swaps these two) or opening a
             // title ran a Debug build past the iPhone's 1 MB main-thread stack (12-18; #3849, #4241).
-            if watchLayout { AnyView(watchBody) } else if showsPadPage { AnyView(padPage) } else { AnyView(pageBody) }
+            if let shareResults { AnyView(CloudShareResultsView(title: video.displayName, result: shareResults, client: client)) }
+            else if watchLayout { AnyView(watchBody) } else if showsPadPage { AnyView(padPage) } else { AnyView(pageBody) }
             #elseif os(tvOS)
             if showsBilibiliTVPage { bilibiliTVPage } else if showsTVLoadingHero { tvLoadingHero } else { tvDetailPage }
             #else
@@ -4525,7 +4530,7 @@ struct VideoDetailView: View {
         // Apple TV's pages set their title in their hero; a bar over it only repeated it.
         .screenTitle(video.displayName, shown: false)
         #if os(iOS)
-        .modifier(PadPageTitle(hidden: showsPadPage))
+        .modifier(PadPageTitle(hidden: showsPadPage && shareResults == nil))
         #endif
         .task {
             store.searchModel.suspend()
@@ -4540,12 +4545,12 @@ struct VideoDetailView: View {
                 store.resume(store.playbackHistory.entries.first { $0.id == resume.id } ?? resume)
             }
             #endif
-            if detail == nil { await loadDetail(keptForPage: true) }
+            if detail == nil && shareResults == nil { await loadDetail(keptForPage: true) }
             // Play Automatically, once the source has answered with something to play. Not for a page left while its
             // details were still coming (it would play behind the viewer's back), nor under a list the viewer opened
             // meanwhile (Change Source, Cache, a quality): the viewer is choosing, so the page waits for Play.
             let preferenceNeedsPlay = preferenceChosenFlag == activeFlag && preferenceNeedsManualPlay
-            let startsByItself = allowsAutomaticPlayback && !Task.isCancelled && !choosingOverPage && !preferenceNeedsPlay
+            let startsByItself = shareResults == nil && allowsAutomaticPlayback && !Task.isCancelled && !choosingOverPage && !preferenceNeedsPlay
                 && PageAutoPlay.starts(episodes: activeEpisodes.count, autoPlays: autoPlays, series: autoPlaysSeries)
             #if os(iOS)
             // A video of one episode then plays by itself, from where the viewer stopped if watched before. One of
@@ -4936,7 +4941,27 @@ struct VideoDetailView: View {
             #endif
             let value: Video
             let stored = kept == nil && (client.site.type == 3 || client.site.type == 4) ? client.storedDetail(video.id) : nil
-            if let shown = kept ?? stored { value = shown } else { value = try await client.detail(video.id) }
+            if let prefetchedResource { value = prefetchedResource }
+            else if let shown = kept ?? stored { value = shown }
+            else {
+                #if os(iOS)
+                if WatchPage.playsOnPad, embed == nil, resume == nil, allowsShareGrouping {
+                    let entries = try await client.detailEntries(video.id)
+                    try Task.checkCancellation()
+                    if let shares = CloudShareCatalogResult(entries: entries) {
+                        // No player, empty-episode fallback or automatic playback on the provider page.
+                        shareResults = shares
+                        return
+                    }
+                    guard let first = entries.first else { throw TVError.unsupported(L10n.text("The API did not return video details.")) }
+                    value = first
+                } else {
+                    value = try await client.detail(video.id)
+                }
+                #else
+                value = try await client.detail(video.id)
+                #endif
+            }
             try Task.checkCancellation()
             await workOutEpisodeInfo(value.episodes)
             detail = value

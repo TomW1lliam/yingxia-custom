@@ -204,14 +204,16 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
     /// How long it runs, in minutes, when the source says (`vod_duration`, #7409): a trailer and the feature
     /// itself are told apart on the search page without opening either.
     public let durationMinutes: Int?
+    /// Source-reported resource update text, not a derived release date.
+    public let updatedAt: String?
     public init(id: String, name: String, poster: URL? = nil, posterHeaders: [String: String] = [:], year: String? = nil,
                 remarks: String = "", synopsis: String = "", episodes: [Episode] = [], category: String? = nil, action: String? = nil,
                 credits: [VideoCredit]? = nil, doubanID: String? = nil, tagIDs: [String: String]? = nil,
-                durationMinutes: Int? = nil) {
+                durationMinutes: Int? = nil, updatedAt: String? = nil) {
         self.id = id; self.name = name; self.poster = poster; self.posterHeaders = posterHeaders
         self.year = year; self.remarks = remarks; self.synopsis = synopsis; self.episodes = episodes; self.category = category
         self.action = action; self.credits = credits; self.doubanID = doubanID; self.tagIDs = tagIDs
-        self.durationMinutes = durationMinutes
+        self.durationMinutes = durationMinutes; self.updatedAt = updatedAt
     }
     /// `vod_duration` as minutes: a bare number is minutes, `1:42:10` and `42:10` are clock time, and
     /// `102分钟` / `1小时42分` say it in words. Anything else, and nothing, is nil.
@@ -278,7 +280,7 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
         guard self.poster == nil, let poster else { return self }
         return Video(id: id, name: name, poster: poster, posterHeaders: headers ?? [:], year: year,
                      remarks: remarks, synopsis: synopsis, episodes: episodes, category: category, action: action,
-                     credits: credits, doubanID: doubanID, tagIDs: tagIDs, durationMinutes: durationMinutes)
+                     credits: credits, doubanID: doubanID, tagIDs: tagIDs, durationMinutes: durationMinutes, updatedAt: updatedAt)
     }
     /// This video under the ID its page was opened with. A plugin that lists a title as folders (a drive aggregator's
     /// movie, its drives, its shares) answers a share's details with the movie's own `vod_id`, and asking for that ID
@@ -310,6 +312,7 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
             .compactMap { json[$0]?.string.flatMap(DoubanRating.subjectID) }.first
         tagIDs = Self.tagIDs(json["vod_tag_ids"]?.string ?? "")
         durationMinutes = Self.durationMinutes(json["vod_duration"]?.string ?? "")
+        updatedAt = ["vod_time", "updated_at", "update_time", "updateTime", "vod_update_time"].lazy.compactMap { json[$0]?.string }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let flags = (json["vod_play_from"]?.string ?? "").components(separatedBy: "$$$")
         var groups: [[Episode]] = []
         for (groupIndex, group) in (json["vod_play_url"]?.string ?? "").components(separatedBy: "$$$").enumerated() {
@@ -796,6 +799,13 @@ public struct CatalogClient: Sendable {
     }
     public func detail(_ id: String, cached: Bool = false) async throws -> Video {
         if cached, let video = storedDetail(id) { return video }
+        let entries = try await detailEntries(id)
+        guard let video = entries.first else { throw TVError.unsupported(L10n.text("The API did not return video details.")) }
+        return video
+    }
+
+    /// Keep the entire answer for the opt-in multi-share route, while ordinary detail callers still get one video.
+    public func detailEntries(_ id: String) async throws -> [Video] {
         var json = try await request(["ac": "detail", "ids": id])
         if let list = json["list"]?.array {
             json["list"] = .array(list.map { item in
@@ -804,9 +814,7 @@ public struct CatalogClient: Sendable {
                 return .object(fields)
             })
         }
-        let result = CatalogPage(json: json, origin: origin)
-        guard let video = result.videos.first else { throw TVError.unsupported(L10n.text("The API did not return video details.")) }
-        return video
+        return CatalogPage(json: json, origin: origin).videos
     }
     /// Runs a listed plugin setting (`Video.action`) with the source's JAR spider, as TVBox does with
     /// `Spider.action`: what the plugin then shows (its own window, its toasts, the pages it opens).
