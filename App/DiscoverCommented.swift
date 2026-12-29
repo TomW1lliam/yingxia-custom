@@ -13,18 +13,12 @@ struct CommentedTitle: Identifiable, Codable, Sendable {
     var id: String { entry.work }
 }
 
-/// A card on the shelf: the poster, the title, a note in quotes and who wrote it. With more than one note it turns to
-/// the next every few seconds. Pressed and held, someone else's note can be reported and the viewer's own deleted; it
-/// then leaves the card (`onRemove`).
+/// Read-only comment card; tapping opens the film, not the author.
 struct DiscoverCommentCard: View {
     let title: CommentedTitle
     var onRemove: (String) -> Void = { _ in }
     @State private var shown = 0
-    @State private var failure: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    #if !os(tvOS)
-    @State private var confirmingReport = false
-    #endif
 
     #if os(tvOS)
     static let width: CGFloat = 560
@@ -44,11 +38,6 @@ struct DiscoverCommentCard: View {
 
     private var notes: [Audience.Commented.Note] { title.entry.notes }
     private var note: Audience.Commented.Note? { notes.isEmpty ? nil : notes[shown % notes.count] }
-    private var mine: Bool {
-        guard let id = note?.person.id else { return false }
-        return AccountStore.shared.account?.social?.id == id
-    }
-
     var body: some View {
         RouteLink { DiscoverDetailView(item: title.item) } label: { card }
             #if os(tvOS)
@@ -56,7 +45,6 @@ struct DiscoverCommentCard: View {
             #else
             .buttonStyle(.plain)
             #endif
-            .contextMenu { menu }
             .accessibilityIdentifier("discover.title.commented.\(title.item.key)")
             .task(id: notes.map(\.id)) {
                 guard notes.count > 1 else { return }
@@ -66,13 +54,6 @@ struct DiscoverCommentCard: View {
                     withAnimation(.easeInOut(duration: 0.45)) { shown = (shown + 1) % notes.count }
                 }
             }
-            #if !os(tvOS)
-            .confirmationDialog(L10n.text("Report this note?"), isPresented: $confirmingReport, titleVisibility: .visible) {
-                Button(L10n.text("Report Note"), role: .destructive) { Task { await report() } }
-            } message: {
-                Text(L10n.text("Report it if it's spam, abusive, or not about the title."))
-            }
-            #endif
     }
 
     private var card: some View {
@@ -106,15 +87,11 @@ struct DiscoverCommentCard: View {
                         }
                         Spacer(minLength: 0)
                         HStack(spacing: 6) {
-                            AudienceAvatar(person: note.person, size: face)
-                                .padding(1.5).background(AudienceAvatar.tierStyle(note.person) ?? AnyShapeStyle(.primary.opacity(0.2)), in: Circle())
+                            CommentAuthorAvatar(person: note.person, size: face)
+                                .padding(1.5).background(Color.primary.opacity(0.2), in: Circle())
                             Text(note.person.shownName).font(.system(size: small, weight: .semibold)).foregroundStyle(.primary.opacity(0.8)).lineLimit(1)
-                            if let failure {
-                                Text(failure).foregroundStyle(.orange).lineLimit(1)
-                            } else {
-                                Text(Date(timeIntervalSince1970: note.updated ?? note.created), format: .relative(presentation: .named))
-                                    .foregroundStyle(.primary.opacity(0.45)).lineLimit(1)
-                            }
+                            Text(Date(timeIntervalSince1970: note.updated ?? note.created), format: .relative(presentation: .named))
+                                .foregroundStyle(.primary.opacity(0.45)).lineLimit(1)
                         }
                         .font(.system(size: small))
                     }
@@ -132,39 +109,4 @@ struct DiscoverCommentCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private var menu: some View {
-        if let note {
-            if mine {
-                Button(L10n.text("Delete"), menuIcon: "trash", role: .destructive) { Task { await delete(note.id) } }
-            } else if AccountStore.shared.signedIn {
-                Button(L10n.text("Report Note"), menuIcon: "flag", role: .destructive) {
-                    #if os(tvOS)
-                    // No dialog on Apple TV: an alert over a pushed page there never goes away (tvOS 27).
-                    Task { await report() }
-                    #else
-                    confirmingReport = true
-                    #endif
-                }
-            }
-        }
-    }
-
-    private func delete(_ id: String) async {
-        do {
-            try await AccountStore.shared.deleteRecommendation(id)
-            withAnimation(.easeOut(duration: 0.25)) { onRemove(id) }
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
-    private func report() async {
-        guard let id = note?.id else { return }
-        do {
-            try await AccountStore.shared.reportRecommendation(id)
-            withAnimation(.easeOut(duration: 0.25)) { onRemove(id) }
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
 }
