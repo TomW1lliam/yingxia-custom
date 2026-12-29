@@ -2899,7 +2899,7 @@ private struct SiteContentView: View {
                                 message: expired.map { L10n.text("%@ no longer accepts the saved sign-in. Sign in again to keep browsing its files.", $0.name) } ?? shown.message,
                                 details: shown.details,
                                 symbol: expired == nil ? "exclamationmark.triangle.fill" : "person.crop.circle.badge.exclamationmark.fill",
-                                retry: { startRequest { await browser.load(browser.request, client: client) } },
+                                retry: { startRequest { await retryCatalog() } },
                                 goBack: { dismiss() },
                                 busy: browser.busy,
                                 signInAgain: expired
@@ -2909,35 +2909,27 @@ private struct SiteContentView: View {
                             // Accounts, so coming back shows the files.
                             .onReceive(NotificationCenter.default.publisher(for: CloudFiles.drivesChanged)) { _ in
                                 guard browser.errorNeedsDriveSignIn, !browser.busy else { return }
-                                startRequest { await browser.load(browser.request, client: client) }
+                                startRequest { await retryCatalog() }
                             }
                         }
                         if browser.videos.isEmpty && browser.loaded && !browser.busy && browser.error == nil { EmptyResults(symbol: "film", title: L10n.text("No Videos"), message: L10n.text("Try selecting a category or searching.")) }
                         let landscape = showsBilibiliTiles
                         let shape = coverShape
                         Group {
-                            #if !os(tvOS)
-                            if showsList {
-                                // One title a row on a phone, its name in full; side by side where rows fit, as Global Search.
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: Layout.gridSpacing, alignment: .top)], spacing: 4) {
-                                    ForEach(browser.videos) { video in
-                                        Group {
-                                            if isIndex && video.namesTitle {
-                                                Button { store.searchVideos(video.name) } label: { SiteVideoListRow(video: video, shape: shape) }
-                                            } else {
-                                                RouteLink { CatalogDestination(video: video, client: client) } label: { SiteVideoListRow(video: video, shape: shape) }
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-                                        .onAppear { loadMore(after: video) }
-                                    }
-                                }
-                                .transition(ContinuousMotion.panelTransition)
-                            } else {
-                                videoGrid(landscape: landscape, shape: shape).transition(ContinuousMotion.panelTransition)
-                            }
+                            #if os(iOS)
+                            if let folder, WatchPage.playsOnPad, !site.isCloudFiles, browser.query.isEmpty, !browser.videos.isEmpty {
+                                if CloudShareFolderLabel.isProviderList(browser.videos) {
+                                    CloudShareProviderFolderCards(entries: browser.videos, client: client, onVisible: { loadMore(after: $0) })
+                                } else if CloudShareFolderLabel(folder.name).provider != nil {
+                                    CloudShareFolderResourceRows(entries: browser.videos, client: client, onVisible: { loadMore(after: $0) })
+                                } else if !browser.hasMore, let shares = CloudShareCatalogResult(entries: browser.videos) {
+                                    CloudShareGroupsGrid(result: shares, client: client)
+                                } else if browser.videos.contains(where: { $0.id == folder.id && !$0.episodes.isEmpty }) {
+                                    CloudShareFolderResourceRows(entries: browser.videos, client: client, onVisible: { loadMore(after: $0) })
+                                } else { ordinaryCatalog(landscape: landscape, shape: shape) }
+                            } else { ordinaryCatalog(landscape: landscape, shape: shape) }
                             #else
-                            videoGrid(landscape: landscape, shape: shape)
+                            ordinaryCatalog(landscape: landscape, shape: shape)
                             #endif
                         }
                         .onChange(of: coverKey, initial: true) { _, key in covers.show(key) }
@@ -2982,7 +2974,7 @@ private struct SiteContentView: View {
                             bilibiliRefresh += 1
                             await home()
                         } else {
-                            await browser.load(browser.request, client: client)
+                            await retryCatalog()
                         }
                     }
                     await requestTask?.value
@@ -3097,7 +3089,7 @@ private struct SiteContentView: View {
             }
             if canLoad && !browser.loaded {
                 if browser.request != .home {
-                    await browser.load(browser.request, client: client)
+                    await retryCatalog()
                 } else if let category, folder == nil, initialQuery.isEmpty {
                     // As choosing its chip does; the chips come from Watch Now, or from the home when it had none.
                     let filters = CategoryFilter.initialChoices(category.filters)
@@ -3368,7 +3360,47 @@ private struct SiteContentView: View {
                 .frame(maxWidth: .infinity).padding(.vertical, 16)
         }
     }
-    private func home() async { await browser.load(folder.map { .list(category: $0.id, query: "", page: 1) } ?? .home, client: client) }
+    @ViewBuilder private func ordinaryCatalog(landscape: Bool, shape: Double) -> some View {
+        #if !os(tvOS)
+        if showsList {
+            // One title a row on a phone, its name in full; side by side where rows fit, as Global Search.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: Layout.gridSpacing, alignment: .top)], spacing: 4) {
+                ForEach(browser.videos) { video in
+                    Group {
+                        if isIndex && video.namesTitle {
+                            Button { store.searchVideos(video.name) } label: { SiteVideoListRow(video: video, shape: shape) }
+                        } else {
+                            RouteLink { CatalogDestination(video: video, client: client) } label: { SiteVideoListRow(video: video, shape: shape) }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .onAppear { loadMore(after: video) }
+                }
+            }
+            .transition(ContinuousMotion.panelTransition)
+        } else {
+            videoGrid(landscape: landscape, shape: shape).transition(ContinuousMotion.panelTransition)
+        }
+        #else
+        videoGrid(landscape: landscape, shape: shape)
+        #endif
+    }
+    private func home() async {
+        if let folder {
+            let client = client
+            let request = CatalogBrowser.Request.list(category: folder.folderTarget?.id ?? folder.id,
+                                                      query: "", page: 1, filters: folder.folderTarget?.filters ?? [:])
+            await browser.load(request, context: client.reportContext) { _ in
+                try await client.folderPage(folder)
+            }
+        } else {
+            await browser.load(.home, client: client)
+        }
+    }
+    private func retryCatalog() async {
+        if folder != nil, browser.query.isEmpty, browser.page == 1 { await home() }
+        else { await browser.load(browser.request, client: client) }
+    }
     private func search() async {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { await home() }
@@ -4298,6 +4330,7 @@ struct VideoDetailView: View {
     @State private var requestTask: Task<Void, Never>?
     @State private var detail: Video?
     @State private var shareResults: CloudShareCatalogResult?
+    @State private var shareFolders: [Video]?
     /// Short labels (第1集) for lines whose episode names are file names, by episode id (#318). Display only.
     @State private var episodeLabels: [Episode.ID: String] = [:]
     /// Resolution and size read from file names (4K · 5.2G, #620), or their media badges, under the episodes' names.
@@ -4472,6 +4505,7 @@ struct VideoDetailView: View {
             // type on the stack (290 KB for this getter alone), and turning the phone (which swaps these two) or opening a
             // title ran a Debug build past the iPhone's 1 MB main-thread stack (12-18; #3849, #4241).
             if let shareResults { AnyView(CloudShareResultsView(title: video.displayName, result: shareResults, client: client)) }
+            else if let shareFolders { AnyView(CloudShareFolderPage(title: video.displayName, entries: shareFolders, client: client)) }
             else if watchLayout { AnyView(watchBody) } else if showsPadPage { AnyView(padPage) } else { AnyView(pageBody) }
             #elseif os(tvOS)
             if showsBilibiliTVPage { bilibiliTVPage } else if showsTVLoadingHero { tvLoadingHero } else { tvDetailPage }
@@ -4516,7 +4550,7 @@ struct VideoDetailView: View {
         // Apple TV's pages set their title in their hero; a bar over it only repeated it.
         .screenTitle(video.displayName, shown: false)
         #if os(iOS)
-        .modifier(PadPageTitle(hidden: showsPadPage && shareResults == nil))
+        .modifier(PadPageTitle(hidden: showsPadPage && shareResults == nil && shareFolders == nil))
         #endif
         .task {
             store.searchModel.suspend()
@@ -4531,12 +4565,12 @@ struct VideoDetailView: View {
                 store.resume(store.playbackHistory.entries.first { $0.id == resume.id } ?? resume)
             }
             #endif
-            if detail == nil && shareResults == nil { await loadDetail(keptForPage: true) }
+            if detail == nil && shareResults == nil && shareFolders == nil { await loadDetail(keptForPage: true) }
             // Play Automatically, once the source has answered with something to play. Not for a page left while its
             // details were still coming (it would play behind the viewer's back), nor under a list the viewer opened
             // meanwhile (Change Source, Cache, a quality): the viewer is choosing, so the page waits for Play.
             let preferenceNeedsPlay = preferenceChosenFlag == activeFlag && preferenceNeedsManualPlay
-            let startsByItself = shareResults == nil && allowsAutomaticPlayback && !Task.isCancelled && !choosingOverPage && !preferenceNeedsPlay
+            let startsByItself = shareResults == nil && shareFolders == nil && allowsAutomaticPlayback && !Task.isCancelled && !choosingOverPage && !preferenceNeedsPlay
                 && PageAutoPlay.starts(episodes: activeEpisodes.count, autoPlays: autoPlays, series: autoPlaysSeries)
             #if os(iOS)
             // A video of one episode then plays by itself, from where the viewer stopped if watched before. One of
@@ -4938,6 +4972,11 @@ struct VideoDetailView: View {
                         try Task.checkCancellation()
                         if let shares = CloudShareCatalogResult(entries: entries) {
                             shareResults = shares
+                            return
+                        }
+                        let folders = CatalogFolderResolution.children(entries, of: video)
+                        if !folders.isEmpty, folders.allSatisfy({ $0.isFolder && $0.action == nil && $0.episodes.isEmpty }) {
+                            shareFolders = folders
                             return
                         }
                         guard let first = entries.first else { throw TVError.unsupported(L10n.text("The API did not return video details.")) }
