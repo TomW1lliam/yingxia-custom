@@ -340,6 +340,7 @@ private extension View {
 /// clean never has to touch a category the viewer left unchecked.
 private enum StorageCleanupItem: String, CaseIterable, Identifiable, Sendable {
     case artwork, danmaku, catalogs, lookups, songs, comicPages, urlCache, plugins, bufferAhead, rescueCopies, comics, books, voices, models
+    case downloadedSubtitles, generatedSubtitles, speechModel, preparedPlugins, legacyMusicDownloads, legacyReaderCache, otherCache
 
     var id: String { rawValue }
 
@@ -347,19 +348,19 @@ private enum StorageCleanupItem: String, CaseIterable, Identifiable, Sendable {
     /// Apple TV, as the Local Cache page's own comic and book sections are.
     static var available: [StorageCleanupItem] {
         #if os(iOS)
-        allCases.filter { ![.songs, .comicPages, .comics, .books, .voices, .models].contains($0) }
+        allCases // Legacy caches remain measurable and removable after the module is removed.
         #elseif os(tvOS)
-        allCases.filter { $0 != .comics && $0 != .books && $0 != .voices }
+        allCases.filter { $0 != .comics && $0 != .books && $0 != .voices && $0 != .otherCache }
         #else
-        allCases.filter { $0 != .voices || Kokoro.isAvailable }
+        allCases.filter { ($0 != .voices || Kokoro.isAvailable) && $0 != .otherCache }
         #endif
     }
 
     var category: StorageCleanupCategory {
         switch self {
-        case .artwork, .danmaku, .catalogs, .lookups, .songs, .comicPages, .urlCache, .plugins: .cache
+        case .artwork, .danmaku, .catalogs, .lookups, .songs, .comicPages, .urlCache, .plugins, .downloadedSubtitles, .preparedPlugins, .legacyReaderCache, .otherCache: .cache
         case .bufferAhead, .rescueCopies: .temporary
-        case .comics, .books, .voices, .models: .offline
+        case .comics, .books, .voices, .models, .generatedSubtitles, .speechModel, .legacyMusicDownloads: .offline
         }
     }
 
@@ -379,6 +380,13 @@ private enum StorageCleanupItem: String, CaseIterable, Identifiable, Sendable {
         case .books: L10n.text("Cached Books")
         case .voices: L10n.text("Read-Aloud Voices")
         case .models: L10n.text("Picture Models")
+        case .downloadedSubtitles: Self.localized("Downloaded Subtitles", "下载的字幕")
+        case .generatedSubtitles: Self.localized("Generated Subtitles", "自动生成的字幕")
+        case .speechModel: Self.localized("Speech Recognition Model", "语音识别模型")
+        case .preparedPlugins: Self.localized("Prepared Plugin Cache", "已预处理的插件缓存")
+        case .legacyMusicDownloads: Self.localized("Previously Downloaded Audio", "历史音频离线文件")
+        case .legacyReaderCache: Self.localized("Legacy Reader Cache", "历史阅读缓存")
+        case .otherCache: Self.localized("Other Cache", "其他缓存")
         }
     }
 
@@ -399,7 +407,18 @@ private enum StorageCleanupItem: String, CaseIterable, Identifiable, Sendable {
         case .books: L10n.text("Chapter text saved as you read. It is fetched again when the chapter is opened.")
         case .voices: L10n.text("The natural voices that read novels aloud, and the sound they made. They need to be downloaded again after removal.")
         case .models: L10n.text("The models behind Anime4K, Waifu2x and AI Coloring. They download again when used.")
+        case .downloadedSubtitles: Self.localized("Online subtitle files can be downloaded again.", "在线字幕文件，清理后可重新下载。")
+        case .generatedSubtitles: Self.localized("Generated tracks take time to recreate. Clear only when you no longer need them.", "自动生成的字幕需要重新生成，请确认无需保留后清理。")
+        case .speechModel: Self.localized("The recognition model is downloaded again if needed.", "语音识别模型可按需重新下载。")
+        case .preparedPlugins: Self.localized("May be cleared the next time the app opens; sign-ins are kept.", "使用中的插件将在下次启动清理，保留网盘及源账号登录信息。")
+        case .legacyMusicDownloads: Self.localized("Deletes old offline audio files without deleting favorites.", "清除历史离线音频，不删除收藏。")
+        case .legacyReaderCache: Self.localized("Removes old comic coloring and book browse caches.", "清除历史漫画上色及小说浏览缓存。")
+        case .otherCache: Self.localized("Cleared after the next launch; provider credentials, saved files and managed caches are excluded.", "下次重新启动时清理，保留网盘账号、离线文件及单独管理的缓存。")
         }
+    }
+
+    private static func localized(_ english: String, _ simplifiedChinese: String) -> String {
+        L10n.resolvedLanguage().hasPrefix("zh") ? simplifiedChinese : english
     }
 
     /// The four media cache kinds are files named by a hash in one folder, so their sizes come from the index
@@ -583,6 +602,9 @@ struct StorageCleanupView: View {
         }
         result[.songs, default: 0] += MusicSongCache.shared.size
         result[.plugins, default: 0] += await PluginCache.bytes()
+        result[.preparedPlugins, default: 0] += await Task.detached(priority: .utility) { PluginCache.preparedBytes() }.value
+        result[.speechModel, default: 0] += await Task.detached(priority: .utility) { SpeechModel.size() }.value
+        // Measure the full legacy audio cache directory, including partial files, in diskBytes().
         result[.models, default: 0] += await Task.detached(priority: .utility) { AIUpscaleModels.size() }.value
         #if !os(tvOS)
         result[.comics, default: 0] += ComicDownloadLibrary.shared.size
@@ -596,13 +618,13 @@ struct StorageCleanupView: View {
     /// (`LocalCacheFiles`) so the numbers on this page and on that card agree.
     nonisolated private static func diskBytes() -> [StorageCleanupItem: Int64] {
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-        let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
         let bundleID = Bundle.main.bundleIdentifier ?? ""
         var result: [StorageCleanupItem: Int64] = [:]
         guard let walker = FileManager.default.enumerator(at: home, includingPropertiesForKeys: keys, options: [],
                                                           errorHandler: { _, _ in true }) else { return result }
         while let url = walker.nextObject() as? URL {
-            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true, values.isSymbolicLink != true else { continue }
             guard let item = item(of: url.path, bundleID: bundleID) else { continue }
             result[item, default: 0] += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
         }
@@ -610,13 +632,21 @@ struct StorageCleanupView: View {
     }
 
     nonisolated private static func item(of path: String, bundleID: String) -> StorageCleanupItem? {
+        if path.contains("/Library/Application Support/Downloads/Music/") { return .legacyMusicDownloads }
         if path.contains("/Library/Caches/BufferAhead/") { return .bufferAhead }
+        if path.contains("/Library/Caches/SubtitleDownloads/") { return .downloadedSubtitles }
+        if path.contains("/Library/Caches/GeneratedSubtitles/") { return .generatedSubtitles }
+        if path.contains("/com.tvbox.yingxia/MangaColors/") || path.contains("/com.tvbox.yingxia/MangaColorsDevice/")
+            || path.contains("/com.tvbox.yingxia/NovelExplore/") { return .legacyReaderCache }
         if path.contains("/tmp/"), LocalCacheFiles.clears(path) { return .rescueCopies }
         if path.contains("/com.tvbox.yingxia/MangaImages/") { return .comicPages }
         if !bundleID.isEmpty, let range = path.range(of: "/Library/Caches/" + bundleID + "/") {
             let inside = path[range.upperBound...]
             if inside.hasPrefix("Cache.db") || inside.hasPrefix("fsCachedData/") { return .urlCache }
         }
+        #if os(iOS)
+        if CustomOtherCache.includes(path) { return .otherCache }
+        #endif
         return nil
     }
 
@@ -650,6 +680,28 @@ struct StorageCleanupView: View {
         case .voices:
             #if !os(tvOS)
             NovelReadAloud.shared.deleteVoices()
+            #endif
+        case .downloadedSubtitles:
+            await SubtitleResourceCache.shared.clear()
+        case .generatedSubtitles:
+            await Task.detached { SpeechSubtitleCache.removeAll() }.value
+        case .speechModel:
+            SpeechModel.shared.remove()
+        case .preparedPlugins:
+            await Task.detached { PluginCache.clearPrepared() }.value
+        case .legacyMusicDownloads:
+            MusicDownloadLibrary.shared.pauseAll()
+            MusicDownloadLibrary.shared.remove(MusicDownloadLibrary.shared.items.map(\.id))
+        case .legacyReaderCache:
+            await Task.detached {
+                MangaColoredPages.shared.clear()
+                MangaColoredPages.device.clear()
+                let folder = URL.cachesDirectory.appending(path: "com.tvbox.yingxia/NovelExplore", directoryHint: .isDirectory)
+                try? FileManager.default.removeItem(at: folder)
+            }.value
+        case .otherCache:
+            #if os(iOS)
+            CustomOtherCache.schedule()
             #endif
         case .models:
             await MangaColorModel.shared.close()
