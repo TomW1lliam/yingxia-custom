@@ -148,7 +148,7 @@ if [ "${TVBOX_APPLE_PLATFORM:-all}" = ios ]; then
   build_slice ios iphoneos aarch64 arm64-apple-ios17.0
   PARTIAL="$CACHE/$SIGNATURE.partial"
   rm -rf "$PARTIAL"; mkdir -p "$PARTIAL"
-  xcodebuild -create-xcframework -library "$WORK/install-ios/libLibASS.a" \
+  xcodebuild -create-xcframework -library "$WORK/install-ios/libASS.a" \
     -headers "$WORK/install-ios/headers" -output "$PARTIAL/LibASS.xcframework" > /dev/null
   mkdir -p "$(dirname "$OUTPUT")"
   mv "$PARTIAL/LibASS.xcframework" "$OUTPUT"
