@@ -7,6 +7,21 @@ import UIKit
 /// Stored as "bar|more", each half a comma-separated list of `AppSection` raw values.
 struct PhoneTabs: Equatable {
     static let storageKey = "phoneTabOrder"
+    // Independent of old iPad sidebar and iPhone tab arrangements.
+    static let ipadMoreOrderKey = "customIPadMoreOrder.v1"
+    @MainActor static var usesGroupedIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// iPad uses the same four main destinations and grouped More as the phone. An old sidebar order
+    /// cannot promote library or Settings pages into the top bar. The More order is editable independently.
+    static func groupedIPad(moreOrder: String, hiding hidden: [AppSection] = []) -> PhoneTabs {
+        let primary = Self.standard.bar.filter { !hidden.contains($0) }
+        let ordered = moreOrder.split(separator: ",").compactMap { AppSection(rawValue: String($0)) }
+        var more: [AppSection] = []
+        for item in ordered + Self.standard.more where Self.standard.more.contains(item) && !more.contains(item) {
+            if item == .settings || !hidden.contains(item) { more.append(item) }
+        }
+        return PhoneTabs(bar: primary, more: more)
+    }
     /// Off: the bar along the bottom shows only the icons.
     static let labelsKey = "phoneTabLabels"
     /// Whether the tab bar shrinks to the current tab while scrolling down (iOS 26). On unless switched off (#1098).
@@ -283,34 +298,31 @@ struct MoreView: View {
     @Environment(Store.self) private var store
     @Environment(Updates.self) private var updates
     @Environment(Announcements.self) private var announcements
-    @AppStorage(PhoneTabs.storageKey) private var storedTabs = ""
+    @Environment(\.sectionsInMore) private var sectionsInMore
     /// Tiles or one list of rows (#2849); remembered.
     @AppStorage(Self.layoutKey) private var layout = MoreLayout.tiles
     /// Whether the Favorites page shows the movies starred on Discover, and so counts them (#6854).
     @StoredSetting("favorites.discoverMovies") private var showsDiscoverMovies = false
     static let layoutKey = "more.layout"
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.openRoute) private var openRoute
-    private var slots: Int { PhoneTabs.slots(horizontal: horizontalSizeClass, vertical: verticalSizeClass) }
 
     var body: some View {
-        let tabs = PhoneTabs(stored: storedTabs).arranged(slots: slots, hiding: store.hiddenSections)
+        let sections = sectionsInMore
         ScrollView {
             VStack(spacing: 12) {
                 if layout == .list {
                     // One list of rows: name, state, chevron — for those who find the tiles' two columns hard to scan (#2849).
                     LazyVStack(spacing: 12) {
-                        ForEach(tabs.more) { section in
+                        ForEach(sections) { section in
                             MoreRow(section: section, count: count(section), badge: badge(section))
                         }
                     }
                     .padding(.horizontal, 2)
                 } else {
                     // Pairs; an odd last tile spans the row instead of leaving a hole.
-                    ForEach(Array(stride(from: 0, to: tabs.more.count, by: 2)), id: \.self) { start in
+                    ForEach(Array(stride(from: 0, to: sections.count, by: 2)), id: \.self) { start in
                         HStack(spacing: 12) {
-                            let row = tabs.more[start..<min(start + 2, tabs.more.count)]
+                            let row = sections[start..<min(start + 2, sections.count)]
                             ForEach(row) { section in
                                 MoreTile(section: section, count: count(section),
                                          badge: badge(section), wide: row.count == 1)
@@ -625,6 +637,9 @@ struct TabBarEditorPage: View {
     }
 
     var body: some View {
+        if PhoneTabs.usesGroupedIPad {
+            return AnyView(GroupedIPadTabEditor())
+        }
         if PhoneTabs.inUse(horizontal: horizontalSizeClass) {
             var initial = phoneArrangement
             let place = initial.bar.firstIndex(of: .festival)
@@ -652,6 +667,68 @@ struct TabBarEditorPage: View {
                 Festivals.shared.keepActivityPlaces(from: sidebar, to: tabs.bar + tabs.more)
                 storedTabs = tabs.stored
             })
+        }
+    }
+}
+
+/// The iPad keeps the four main sections and More in both placements. Only the order within More is
+/// editable, so neither a drag nor an old sidebar preference can strand Settings.
+private struct GroupedIPadTabEditor: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(PhoneTabs.ipadMoreOrderKey) private var savedOrder = ""
+    @State private var order: [AppSection] = []
+    @State private var loaded = false
+    @State private var showsIcons = false
+
+    private var defaultOrder: [AppSection] { PhoneTabs.groupedIPad(moreOrder: "").more }
+    private var visiblePrimary: [AppSection] {
+        PhoneTabs.groupedIPad(moreOrder: "", hiding: store.hiddenSections).bar
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(visiblePrimary + [.more]) { section in
+                    Label(section.title, systemImage: section.icon)
+                }
+            } header: { Text(L10n.text("Tab Bar")) }
+            Section {
+                ForEach(order) { section in
+                    Label(section.title, systemImage: section.icon)
+                }
+                .onMove { from, to in order.move(fromOffsets: from, toOffset: to) }
+            } header: { Text(L10n.text("In More")) }
+        }
+        .environment(\.editMode, .constant(.active))
+        .navigationTitle(L10n.text("Edit Tab Bar"))
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .onAppear {
+            guard !loaded else { return }
+            order = PhoneTabs.groupedIPad(moreOrder: savedOrder).more
+            loaded = true
+        }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(L10n.text("Cancel")) { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(L10n.text("Done")) {
+                    savedOrder = order.map(\.rawValue).joined(separator: ",")
+                    dismiss()
+                }.fontWeight(.semibold)
+            }
+            ToolbarItem(placement: .bottomBar) {
+                Button(L10n.text("Icons")) { showsIcons = true }
+            }
+            ToolbarItem(placement: .bottomBar) {
+                Button(L10n.text("Reset")) { order = defaultOrder }
+                    .disabled(order == defaultOrder)
+            }
+        }
+        .sheet(isPresented: $showsIcons) {
+            TabIconsSheet(sections: visiblePrimary + [.more] + order)
         }
     }
 }
