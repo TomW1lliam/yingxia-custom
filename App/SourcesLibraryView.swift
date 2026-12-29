@@ -861,7 +861,7 @@ struct SourcesLibraryView: View {
     private var hasManga: Bool { false }
     private var hasNovels: Bool { false }
     /// RSS shows with its first feed, added with Add a Source like any other subscription (#6035).
-    private var hasFeeds: Bool { !FeedStore.shared.feeds.isEmpty }
+    private var hasFeeds: Bool { false }
 
     #if os(tvOS)
     private var filterChips: some View {
