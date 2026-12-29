@@ -9,7 +9,7 @@ import TVCore
 // while a title has no notes.
 
 /// A title's notes, a page at a time. The page loads the first with the title's details (DiscoverDetailModel); the
-/// row and its See All page share it, so a note reported or deleted on one leaves both.
+/// row and its See All page share the same read-only list.
 @MainActor @Observable final class TitleNotesModel {
     private(set) var work: String?
     private(set) var notes: [Audience.Commented.Note] = []
@@ -19,7 +19,7 @@ import TVCore
     private(set) var loading = false
     private(set) var failed = false
 
-    /// The first page; `reload` past the device's HTTP cache (after the viewer changed their own note).
+    /// The first page; `reload` refreshes the public list.
     func load(_ work: String, reload: Bool = false) async {
         if work != self.work { self.work = work; notes = []; count = 0; next = nil }
         failed = false
@@ -48,11 +48,7 @@ import TVCore
         }
     }
 
-    func remove(_ id: String) {
-        guard notes.contains(where: { $0.id == id }) else { return }
-        notes.removeAll { $0.id == id }
-        count = max(notes.count, count - 1)
-    }
+
 }
 
 /// The row on a title's page: "Notes on Yingxia" with how many, the newest notes as cards, and See All when there are
@@ -129,27 +125,16 @@ struct TitleNotesSection: View {
 
     private var cards: some View {
         ForEach(notes) { note in
-            TitleNoteCard(item: item, note: note, onRemove: { model.remove($0) }, onEdited: { Task { await model.load(item.key, reload: true) } })
+            TitleNoteCard(item: item, note: note)
         }
     }
 }
 
-/// One note: who wrote it (their picture ringed gold for Pro, violet for Core), when, and the note in quotes. Opens the
-/// writer's profile when they have a public one. Pressed and held, someone else's can be reported and the viewer's own
-/// edited (not on Apple TV) or deleted. `full`: the whole note, as wide as the list (See All); else a card in the row.
+/// Read-only note: author, date and text. The author is not a navigation target.
 struct TitleNoteCard: View {
     let item: TMDBCatalog.Item
     let note: Audience.Commented.Note
     var full = false
-    var onRemove: (String) -> Void = { _ in }
-    var onEdited: () -> Void = {}
-    @State private var reported = false
-    @State private var failure: String?
-    #if !os(tvOS)
-    @State private var confirmingReport = false
-    @State private var editing = false
-    #endif
-
     /// Longer than this, a row's card may not show all of it, so the row offers See All.
     static let longNote = 110
     #if os(tvOS)
@@ -160,79 +145,37 @@ struct TitleNoteCard: View {
     private let name: CGFloat = 14, noteSize: CGFloat = 14, small: CGFloat = 11.5, pad: CGFloat = 14, face: CGFloat = 30
     #endif
 
-    private var mine: Bool {
-        guard let id = note.person.id else { return false }
-        return AccountStore.shared.account?.social?.id == id
-    }
     private var text: String { note.note.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         Group {
-            if let id = note.person.id {
-                RouteLink { AudienceProfileView(id: id, person: note.person) } label: { card }
-                    #if os(tvOS)
-                    .buttonStyle(AudienceTVFocusStyle(corner: 18, inset: 0, scale: full ? 1.02 : 1.04))
-                    #else
-                    .buttonStyle(.plain)
-                    #endif
-            } else {
-                #if os(tvOS)
-                // Focusable all the same, to be read and reported with the remote.
-                Button {} label: { card }.buttonStyle(AudienceTVFocusStyle(corner: 18, inset: 0, scale: full ? 1.02 : 1.04))
-                #else
-                card
-                #endif
-            }
+            #if os(tvOS)
+            Button {} label: { card }.buttonStyle(AudienceTVFocusStyle(corner: 18, inset: 0, scale: full ? 1.02 : 1.04))
+            #else
+            card
+            #endif
         }
-        .contextMenu { menu }
         .accessibilityIdentifier("discover.detail.note.\(note.id)")
-        #if !os(tvOS)
-        .confirmationDialog(L10n.text("Report this note?"), isPresented: $confirmingReport, titleVisibility: .visible) {
-            Button(L10n.text("Report Note"), role: .destructive) { Task { await report() } }
-        } message: {
-            Text(L10n.text("Report it if it's spam, abusive, or not about the title."))
-        }
-        .sheet(isPresented: $editing, onDismiss: onEdited) { RecommendSheet(item: item) }
-        #endif
     }
 
     private var card: some View {
         VStack(alignment: .leading, spacing: full ? 12 : 10) {
             HStack(spacing: 10) {
-                AudienceAvatar(person: note.person, size: face)
-                    .padding(face * 0.06).background(AudienceAvatar.tierStyle(note.person) ?? AnyShapeStyle(.primary.opacity(0.2)), in: Circle())
+                CommentAuthorAvatar(person: note.person, size: face)
+                    .padding(face * 0.06).background(Color.primary.opacity(0.2), in: Circle())
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Text(note.person.shownName).font(.system(size: name, weight: .semibold))
-                        if note.person.isPro {
-                            Image(systemName: "crown.fill").font(.system(size: name * 0.7)).foregroundStyle(MemberCard.gold)
-                        } else if note.person.isCore {
-                            Image(systemName: "sparkles").font(.system(size: name * 0.75, weight: .semibold)).foregroundStyle(MemberCard.violet)
-                        }
-                    }
-                    Group {
-                        if let failure {
-                            Text(failure).foregroundStyle(.orange)
-                        } else {
-                            Text(Date(timeIntervalSince1970: note.updated ?? note.created), format: .relative(presentation: .named))
-                                .foregroundStyle(.primary.opacity(0.5))
-                        }
-                    }
-                    .font(.system(size: small))
+                    Text(note.person.shownName).font(.system(size: name, weight: .semibold))
+                    Text(Date(timeIntervalSince1970: note.updated ?? note.created), format: .relative(presentation: .named))
+                        .font(.system(size: small)).foregroundStyle(.primary.opacity(0.5))
                 }
                 .lineLimit(1)
             }
-            if reported {
-                Label(L10n.text("Reported. Thanks, we'll take a look."), systemImage: "flag.fill")
-                    .font(.system(size: small, weight: .medium)).foregroundStyle(.primary.opacity(0.6))
-            } else {
-                HStack(alignment: .top, spacing: 5) {
-                    Image(systemName: "quote.opening").font(.system(size: noteSize * 0.7, weight: .bold)).foregroundStyle(.primary.opacity(0.45))
-                    Text(text)
-                        .font(.system(size: noteSize, design: .serif)).italic().foregroundStyle(.primary.opacity(0.88))
-                        .lineLimit(full ? nil : 4)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            HStack(alignment: .top, spacing: 5) {
+                Image(systemName: "quote.opening").font(.system(size: noteSize * 0.7, weight: .bold)).foregroundStyle(.primary.opacity(0.45))
+                Text(text)
+                    .font(.system(size: noteSize, design: .serif)).italic().foregroundStyle(.primary.opacity(0.88))
+                    .lineLimit(full ? nil : 4)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !full { Spacer(minLength: 0) }
         }
@@ -245,41 +188,6 @@ struct TitleNoteCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private var menu: some View {
-        if mine {
-            #if !os(tvOS)
-            Button(L10n.text("Edit"), menuIcon: "square.and.pencil") { editing = true }
-            #endif
-            Button(L10n.text("Delete"), menuIcon: "trash", role: .destructive) { Task { await delete() } }
-        } else if AccountStore.shared.signedIn, !reported {
-            Button(L10n.text("Report Note"), menuIcon: "flag", role: .destructive) {
-                #if os(tvOS)
-                // No dialog on Apple TV: an alert over a pushed page there never goes away (tvOS 27).
-                Task { await report() }
-                #else
-                confirmingReport = true
-                #endif
-            }
-        }
-    }
-
-    private func delete() async {
-        do {
-            try await AccountStore.shared.deleteRecommendation(note.id)
-            withAnimation(.easeOut(duration: 0.25)) { onRemove(note.id) }
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
-
-    private func report() async {
-        do {
-            try await AccountStore.shared.reportRecommendation(note.id)
-            withAnimation { reported = true }
-        } catch {
-            failure = error.localizedDescription
-        }
-    }
 }
 
 /// See All: every note on the title in full, newest first; more load as it scrolls. Over the title's art, as the
@@ -307,8 +215,7 @@ struct TitleNotesView: View {
                 #endif
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: column), spacing: gap, alignment: .top)], alignment: .leading, spacing: gap) {
                     ForEach(model.notes) { note in
-                        TitleNoteCard(item: item, note: note, full: true, onRemove: { model.remove($0) },
-                                      onEdited: { Task { await model.load(item.key, reload: true) } })
+                        TitleNoteCard(item: item, note: note, full: true)
                     }
                 }
                 if model.failed {

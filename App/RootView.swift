@@ -29,7 +29,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     /// is there too (#9639): chosen, it opens only while a holiday's page is in the tabs (`Store.openingSection`).
     static let launchChoices: [AppSection] = [.home, .discover, .live, .sites, .files, .favorites, .downloads]
     /// Old stored values remain decodable, but cannot navigate to an omitted module.
-    static let customExcluded: Set<AppSection> = [.music, .manga, .novels, .podcasts, .audiobooks, .nowPlaying, .messages, .festival, .activity1, .activity2, .activity3]
+    static let customExcluded: Set<AppSection> = [.music, .manga, .novels, .podcasts, .audiobooks, .nowPlaying, .messages, .rss, .festival, .activity1, .activity2, .activity3]
     /// The raw values are also saved settings and QA arguments, so the offline cache keeps its old one.
     var title: String {
         if let activity { return activity.title.text() }

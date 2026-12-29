@@ -265,10 +265,7 @@ enum FollowNotifications {
         work = Task { @MainActor in
             await checkNow(store: Store.shared)
             await planAhead(store: Store.shared)
-            // Podcasts' new episodes ride the same run, after the series (#8219): one task, one schedule.
-            await PodcastNotifications.checkNow(store: Store.shared)
-            // And the Bookshelf's and favorite comics' new chapters (#8139).
-            await ShelfNotifications.checkNow()
+            // Only film and series updates are scheduled in the custom player.
             finish(success: true)
         }
     }

@@ -92,7 +92,7 @@ public struct CloudShareTimestamp: Hashable, Sendable {
 }
 
 public struct CloudShareResource: Identifiable, Hashable, Sendable {
-    /// Original opaque ID, not a fabricated URL or title. IDs are scoped to the calling CatalogClient.
+    /// Local list identity; the original Video/Episode IDs and addresses are kept separately for playback.
     public let id: String
     public let title: String
     public let shareURL: String

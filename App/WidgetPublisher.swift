@@ -1,4 +1,12 @@
-#if os(iOS) || os(macOS)
+#if os(iOS)
+import TVCore
+@MainActor final class WidgetPublisher {
+    static let shared = WidgetPublisher()
+    var isAvailable: Bool { false }
+    func attach(_ store: Store) {}
+    func flush() {}
+}
+#elseif os(macOS)
 import SwiftUI
 import TVCore
 import WidgetData

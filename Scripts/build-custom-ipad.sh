@@ -11,6 +11,7 @@ export AETHER_SLICES="${AETHER_SLICES:-ios}"
 export JOBS="${JOBS:-2}"
 export COMPILE_CACHE="${COMPILE_CACHE:-0}"
 export MPV_SLICES="${MPV_SLICES:-ios}"
+export TVBOX_APPLE_PLATFORM=ios
 APP_ID="${CUSTOM_APP_ID:-com.tomw1lliam.yingxiacustom}"
 OUT="$PWD/build/custom-ipad"
 DERIVED="$OUT/DerivedData"
@@ -46,7 +47,7 @@ fi
 run Scripts/build-apple-python.sh ios
 run Scripts/build-apple-ffmpeg.sh
 run Scripts/build-apple-libass.sh
-run Scripts/build-apple-sherpa-onnx.sh
+run bash Scripts/build-custom-ipad-onnx.sh
 run Scripts/build-apple-mpv.sh
 fi
 # Run Aether separately in CI, after the native caches have been saved. AETHER=0 still creates Xcode stand-ins.

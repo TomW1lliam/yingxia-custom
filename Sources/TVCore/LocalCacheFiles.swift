@@ -39,3 +39,50 @@ public enum LocalCacheFiles {
         return UUID(uuidString: String(body[body.index(after: dash)...])) != nil
     }
 }
+
+/// Fallback for disposable cache files not handled by the app's existing cache APIs.
+/// Never traverses outside the application's Library/Caches or follows symbolic links.
+/// Provider profiles, scripts, offline files, database-backed managed caches and credentials
+/// keep their separate lifetime. The sweep runs before player/source objects are initialized.
+public enum CustomOtherCache {
+    public static var cacheRoot: URL { FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0] }
+    private static let pendingKey = "custom.otherCache.cleanupPending"
+    private static let reserved: Set<String> = [
+        "yingxiamedia-v1", "yingxiamusic-v1", "bufferahead", "novelreadaloud",
+        "subtitledownloads", "generatedsubtitles", "mangaimages", "mangacolors",
+        "mangacolorsdevice", "novelexplore", "embeddedplugins", "embeddednode",
+        "embeddedpython", "lxsources", "musicextensions", "plugindownloads",
+        "scriptmodulecache", "preparedplugins", "jarhostsessions", "downloads",
+        "importedfiles", "backups", "profiles", "cookies", "credentials", "accounts",
+        "webkit", "com.apple.webkit", "fscacheddata", "voices", "speechmodels",
+        "pluginprofiles", "profile", "account", "signins", "keychain", "session", "sessions",
+        "aimodels"
+    ]
+
+    public static func includes(_ path: String, root: URL = CustomOtherCache.cacheRoot) -> Bool {
+        let rootPath = root.standardizedFileURL.path
+        guard path.hasPrefix(rootPath + "/") else { return false }
+        let relative = path.dropFirst(rootPath.count + 1).split(separator: "/").map { $0.lowercased() }
+        guard !relative.isEmpty, !relative.contains(".."), !relative.contains(".") else { return false }
+        return !relative.contains(where: { reserved.contains($0) || $0.hasPrefix("cache.db") })
+    }
+
+    public static var pending: Bool { UserDefaults.standard.bool(forKey: pendingKey) }
+    public static func schedule() { UserDefaults.standard.set(true, forKey: pendingKey) }
+
+    public static func finishBeforeLaunch(root: URL = CustomOtherCache.cacheRoot) {
+        guard pending else { return }
+        // Clear the request only after the pass; a process terminated mid-clean will retry.
+        let manager = FileManager.default
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
+        guard let files = manager.enumerator(at: root, includingPropertiesForKeys: keys, options: [],
+                                             errorHandler: { _, _ in true }) else { return }
+        for case let file as URL in files {
+            guard let values = try? file.resourceValues(forKeys: Set(keys)) else { continue }
+            if values.isSymbolicLink == true { files.skipDescendants(); continue }
+            guard includes(file.path, root: root) else { files.skipDescendants(); continue }
+            if values.isRegularFile == true { try? manager.removeItem(at: file) }
+        }
+        UserDefaults.standard.removeObject(forKey: pendingKey)
+    }
+}

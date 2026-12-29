@@ -2787,7 +2787,7 @@ private extension FormSettingsView {
         func add(_ id: SettingsSearchTarget, title: String, section: String, subtitle: String = "", keywords: [String] = []) {
             #if os(iOS)
             switch id {
-            case .account, .store, .feedback, .telegram, .iCloudSync, .trakt, .bangumi, .aiModels, .assistant, .subtitleTranslation,
+            case .account, .store, .feedback, .telegram, .iCloudSync, .trakt, .bangumi, .aiModels, .assistant,
                  .comicSources, .bookSources, .enhanceSongs, .errorReports, .softwareUpdate, .autoInstallUpdates,
                  .releaseNotes, .website, .shareApp:
                 return

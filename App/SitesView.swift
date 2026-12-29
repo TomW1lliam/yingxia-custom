@@ -782,7 +782,6 @@ struct SitesView: View {
                     #if !os(tvOS)
                     SourceAliasButton(site: site) { naming = $0 }
                     #endif
-                    SourceMediaKindMenu(site: site, origin: config.origin)
                     SourceFolderMenu(site: site, newFolder: newFolder)
                     if site.isTelegram { TelegramPromosButton(site: site) }
                     if store.sourceOrder.enabled, group.kind != .pinned { MoveSourceButtons(site: site, sites: sites) }
@@ -1360,7 +1359,6 @@ struct SourceSearchMatches: View {
             HideSourceButton(site: site, origin: config.origin)
             SourceHistoryMenu(site: site, origin: config.origin)
             SourceAliasButton(site: site) { naming = $0 }
-            SourceMediaKindMenu(site: site, origin: config.origin)
         }
         .accessibilityIdentifier("sources.match." + site.key)
     }
@@ -2798,24 +2796,12 @@ private struct SiteContentView: View {
         }
     }
 
-    /// A source the listener marked music opens as music: its charts and playlists in the Music page's design, a search of
-    /// its songs, songs in the music player. A drive folder or a source left to its name keeps the video page.
-    private var musicSource: MusicHomeSource? {
-        guard folder == nil, SourceMediaKinds.kind(site, origin: origin) == .music else { return nil }
-        let source = MusicHomeSource.spider(site, origin: origin)
-        return source.isAvailable ? source : nil
-    }
-
     var body: some View {
         if site.isCloudFiles { CloudFilesGuard { page } } else { page }
     }
 
     @ViewBuilder private var page: some View {
-        if let musicSource {
-            MusicSourcePage(source: musicSource)
-        } else {
-            videoBody
-        }
+        videoBody
     }
 
     private var videoBody: some View {
@@ -4942,24 +4928,33 @@ struct VideoDetailView: View {
             let value: Video
             let stored = kept == nil && (client.site.type == 3 || client.site.type == 4) ? client.storedDetail(video.id) : nil
             if let prefetchedResource { value = prefetchedResource }
-            else if let shown = kept ?? stored { value = shown }
             else {
                 #if os(iOS)
+                // A cached detail contains only the first returned video, so it cannot prove
+                // that this is not a multi-resource result. Review the complete answer on iPad.
                 if WatchPage.playsOnPad, embed == nil, resume == nil, allowsShareGrouping {
-                    let entries = try await client.detailEntries(video.id)
-                    try Task.checkCancellation()
-                    if let shares = CloudShareCatalogResult(entries: entries) {
-                        // No player, empty-episode fallback or automatic playback on the provider page.
-                        shareResults = shares
-                        return
+                    do {
+                        let entries = try await client.detailEntries(video.id)
+                        try Task.checkCancellation()
+                        if let shares = CloudShareCatalogResult(entries: entries) {
+                            shareResults = shares
+                            return
+                        }
+                        guard let first = entries.first else { throw TVError.unsupported(L10n.text("The API did not return video details.")) }
+                        value = first
+                    } catch {
+                        try Task.checkCancellation()
+                        guard let cached = kept ?? stored else { throw error }
+                        value = cached
                     }
-                    guard let first = entries.first else { throw TVError.unsupported(L10n.text("The API did not return video details.")) }
-                    value = first
+                } else if let shown = kept ?? stored {
+                    value = shown
                 } else {
                     value = try await client.detail(video.id)
                 }
                 #else
-                value = try await client.detail(video.id)
+                if let shown = kept ?? stored { value = shown }
+                else { value = try await client.detail(video.id) }
                 #endif
             }
             try Task.checkCancellation()

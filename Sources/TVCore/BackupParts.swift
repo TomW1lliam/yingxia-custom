@@ -17,6 +17,22 @@ public enum BackupPart: String, CaseIterable, Sendable, Hashable {
 }
 
 extension BackupDocument {
+    /// Video-only backups omit independent reading/listening modules and their scripts.
+    /// Intersect with the original parts so a partial backup can never clear omitted data.
+    public func customVideoBackup() -> BackupDocument {
+        var copy = only(includedParts.subtracting([.books, .comics, .musicSources, .bookSources, .comicSources]))
+        copy.profiles = copy.profiles.map { profile in
+            var video = profile
+            video.favorites = profile.favorites.filter { $0.kind != .music }
+            video.ownSongs = nil
+            video.musicCollections = []
+            video.musicArtists = nil
+            video.playlists = []
+            return video
+        }
+        return copy
+    }
+
     /// Whether the backup holds `part`: a whole backup holds every part.
     public func includes(_ part: BackupPart) -> Bool { parts.map { $0.contains(part.rawValue) } ?? true }
 

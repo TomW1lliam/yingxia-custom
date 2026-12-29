@@ -10,8 +10,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CACHE="${TVBOX_FFMPEG_CACHE:-$HOME/Library/Caches/tvbox-ffmpeg}"
-SIGNATURE="$(sed -n '/^# RECIPE$/,/^# END$/p' "$0" | shasum -a 256 | cut -c1-16)"
-if [ "${TVBOX_APPLE_PLATFORM:-all}" = ios-simulator ]; then SIGNATURE="$SIGNATURE-ios-simulator"; fi
+# Compute the old full-platform recipe signature unchanged; the device-only recipe is isolated.
+FULL_SIGNATURE="$(sed -n '/^# RECIPE$/,/^# END$/p' "$0" | sed '/^# CUSTOM DEVICE BEGIN$/,/^# CUSTOM DEVICE END$/d' | shasum -a 256 | cut -c1-16)"
+SIGNATURE="$FULL_SIGNATURE"
+case "${TVBOX_APPLE_PLATFORM:-all}" in
+  all) ;;
+  ios-simulator) SIGNATURE="$SIGNATURE-ios-simulator" ;;
+  ios)
+    SIGNATURE="$(sed -n '/^# RECIPE$/,/^# END$/p' "$0" | shasum -a 256 | cut -c1-16)-ios-device"
+    # An exact matching full-platform cache contains the same ARM64 device library.
+    if [ -f "$CACHE/$FULL_SIGNATURE/FFmpeg.xcframework/Info.plist" ]; then
+      SIGNATURE="$FULL_SIGNATURE"
+    fi ;;
+  *) echo "Unsupported TVBOX_APPLE_PLATFORM" >&2; exit 2 ;;
+esac
 OUTPUT="$CACHE/$SIGNATURE/FFmpeg.xcframework"
 LINK="$PWD/build/FFmpeg/FFmpeg.xcframework"
 link() {
@@ -151,6 +163,21 @@ if [ "${TVBOX_APPLE_PLATFORM:-all}" = ios-simulator ]; then
   exit 0
 fi
 
+# CUSTOM DEVICE BEGIN
+if [ "${TVBOX_APPLE_PLATFORM:-all}" = ios ]; then
+  build_slice ios iphoneos aarch64 arm64-apple-ios17.0
+  PARTIAL="$CACHE/$SIGNATURE.partial"
+  rm -rf "$PARTIAL"; mkdir -p "$PARTIAL"
+  xcodebuild -create-xcframework -library "$WORK/install-ios/libFFmpeg.a" \
+    -headers "$WORK/install-ios/include" -output "$PARTIAL/FFmpeg.xcframework" > /dev/null
+  mkdir -p "$(dirname "$OUTPUT")"
+  mv "$PARTIAL/FFmpeg.xcframework" "$OUTPUT"
+  rmdir "$PARTIAL"
+  link
+  echo "FFmpeg: ARM64 iOS device slice ready"
+  exit 0
+fi
+# CUSTOM DEVICE END
 build_slice macos-arm64 macosx aarch64 arm64-apple-macos14.0
 build_slice macos-x86_64 macosx x86_64 x86_64-apple-macos14.0
 build_slice ios iphoneos aarch64 arm64-apple-ios17.0

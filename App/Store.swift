@@ -80,7 +80,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         didSet {
             subscriptionRevision &+= 1
             if oldValue?.lives != subscription?.lives { liveSourceCheck.reset() }
-            refreshMusicSpiders()
+            // No standalone music catalog is refreshed by a video subscription.
             // The latest finished source check comes back with the sources it asked (#8332).
             sourceCheck.restore(from: subscription)
         }
@@ -144,9 +144,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             precacheProgressOwner = nil
             if let channel = playing {
                 if let context = channel.historyContext { lineFallback.track(context) } else { lineFallback.reset() }
-                if let queue = listeningQueue(for: channel) { playing = nil; listen(queue, from: channel) }
-                // A saved episode that is only sound plays there too, from its file (#6585).
-                else if let queue = savedListeningQueue(for: channel) { playing = nil; listen(queue, from: channel, streaming: false) }
+                // All video/stream playback stays in the video player. The listening module is not entered.
             } else {
                 lineFallback.reset()
             }
@@ -490,7 +488,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     /// section there is nowhere to play it from (#7209).
     var automaticHiddenSections: [AppSection] {
         // The video-only profile keeps these legacy values decodable but never lists them.
-        AppSection.allCases.filter { AppSection.customExcluded.contains($0) || $0 == .files || $0 == .rss }
+        AppSection.allCases.filter { AppSection.customExcluded.contains($0) || $0 == .rss }
     }
     /// Whether the Audiobooks page has anything to show: an audiobook on the bookshelf (#8044), or an audiobook source
     /// to browse from it (#10045). `hiddenSections` asks this, so it can't ask back whether Novels is hidden.
@@ -598,6 +596,11 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         if let cached = visibleHistoryCache, cached.stamp == stamp { return cached.entries }
         let entries = playbackHistory.visibleEntries(hiding: hiddenSources, excludingHistory: hiddenHistorySources,
                                                      mergingSources: stamp.mergesSources, opens: historyLineOpens)
+            .filter { entry in
+                if NovelListening.isAudiobook(entry.context) { return false }
+                if let client = historyClient(entry) { return !resumesInMusicPlayer(entry, client: client) }
+                return !AudioSources.isCandidate(name: entry.context.sourceName, api: "")
+            }
         visibleHistoryCache = (stamp, entries)
         return entries
     }
@@ -644,7 +647,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
                                  subscription: subscriptionRevision, mergesSources: mergesHistorySources)
         if let cached = visibleFavoritesCache, cached.stamp == stamp { return cached.items }
         // Before a subscription has loaded nothing can be checked: hiding every favorite then flashed "No Favorites Yet".
-        guard let subscription else { return favorites.items }
+        guard let subscription else { return favorites.items.filter { $0.kind != .music } }
         let present = presentSourceKeys, drives = Set(subscription.sites.filter(\.isCloudFiles).map(\.sourceKey))
         // A drive's titles carry the address of whichever subscription came first when they were saved, which another
         // device, or another order here, doesn't have: they are here while the drive is signed in (#10258).
@@ -655,6 +658,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             switch item {
             case .video(let video): opens(video)
             case .episode(let episode): opens(episode.video)
+            case .music: false
             default: true
             }
         }
@@ -789,7 +793,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         podcasts = PodcastLibrary(store: defaults === UserDefaults.standard && !Self.isolated(defaults) ? Self.openPodcastStore() : nil)
         let profileFavorites = Favorites(defaults: Self.qaLibraryDefaults(base: defaults) ?? library.defaults)
         favorites = profileFavorites
-        MusicOwnModel.install(profileFavorites)
+        // Music's standalone library is not installed in the custom build.
         playlists = MusicPlaylists(defaults: Self.qaLibraryDefaults(base: defaults) ?? library.defaults)
         videoPlaylists = VideoPlaylists(defaults: Self.qaLibraryDefaults(base: defaults) ?? library.defaults)
         followedShows = FollowedShows(defaults: library.defaults)
@@ -831,8 +835,8 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             guard let self else { throw CancellationError() }
             return try await self.resolveDownload(item)
         }
-        // Songs that were downloading when the app quit carry on.
-        MusicDownloadLibrary.shared.wake()
+        // Pause old listening downloads; their files remain available to Storage Cleanup.
+        MusicDownloadLibrary.shared.pauseAll()
         #if !os(tvOS)
         // And comic chapters (#3700), their failures worded as the comic pages word them.
         ComicDownloadLibrary.shared.describe = { error in
@@ -842,14 +846,16 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             }
             return error.mangaMessage
         }
-        ComicDownloadLibrary.shared.wake()
+        ComicDownloadLibrary.shared.pauseAll()
         #endif
         // Removing a download drops its offline Continue Watching row from the open profile's history; once every
         // stored property is set, as it reads `self`.
         bindDownloadRemoval()
         setUpListening()
         // A liked song keeps the cover and catalogs found for it while it played (#3865).
+        #if !os(iOS)
         music.trackWidened = { [weak self] track in self?.favorites.widen(track) }
+        #endif
         watchSourceAliases()
         if profile.isMain { setUpCloudSync() } else { cloudSync?.isSuspended = true }
         // The launch page (#1673), now that every list that hides a section is read.
@@ -963,7 +969,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         sourceFolders = SourceFolders(defaults: library.playback)
         sourceAliases = SourceAliases(defaults: library.playback)
         favorites = Favorites(defaults: Self.qaLibraryDefaults(base: baseDefaults) ?? library.defaults)
-        MusicOwnModel.install(favorites)
+        // Music's standalone library is not installed in the custom build.
         playlists = MusicPlaylists(defaults: Self.qaLibraryDefaults(base: baseDefaults) ?? library.defaults)
         videoPlaylists = VideoPlaylists(defaults: Self.qaLibraryDefaults(base: baseDefaults) ?? library.defaults)
         followedShows = FollowedShows(defaults: library.defaults)
@@ -1150,12 +1156,10 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.sourceKindsRevision += 1
-                self.refreshMusicSpiders()
+                self.rebuildSubscription(resetting: false)
             }
         }
-        refreshMusicSpiders()
-        podcasts.onPlayed = { [weak self] in self?.deletePlayedEpisodes() }
-        followPlayedEpisodes()
+        #if !os(iOS)
         // A book's intro and outro times are the profile's, as a series' are (#1486).
         music.skipDefaults = { [weak self] in self?.playbackDefaults ?? .standard }
         music.resolveSource = { [weak self] source in
@@ -1194,6 +1198,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
                 self.playsAsVideo = false
             }
         }
+        #endif
     }
 
     /// The sources marked music, for the music search, the Music page's shelves and the music channels. Their shelves
@@ -1215,11 +1220,9 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
 
     /// The same for several sources at once: one defaults write and one change notice (#9145).
     func setMediaKind(_ kind: SourceMediaKind, for sources: [(site: Site, origin: URL)]) {
-        if kind == .music {
-            let verdicts = AudioSourceVerdicts(defaults: playbackDefaults)
-            for source in sources { verdicts.forget(SourceMediaKinds.id(source.site, origin: source.origin)) }
-        }
+        guard kind != .music else { return }
         SourceMediaKinds.set(kind, for: sources)
+        rebuildSubscription(resetting: false)
     }
 
     /// An audiobook chapter that didn't play: its source lists the book's chapters again and listening goes on from them
@@ -1386,36 +1389,28 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     }
 
     /// The caller owns the import slot until every file has committed or rolled back.
+    private static var unsupportedCustomSource: String {
+        L10n.resolvedLanguage().hasPrefix("zh") ? "定制版仅支持影视、直播和网盘资源源。" : "This custom player supports video, live TV and cloud storage sources only."
+    }
+
     private func importTarget(address: String?, name: String? = nil, group: String?, checkFor presenter: UUID? = nil) async -> String? {
         let origin = importOrigin
-        var typed = (address ?? subscriptionAddress).trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = (address ?? subscriptionAddress).trimmingCharacters(in: .whitespacesAndNewlines)
         // Legado's one-tap import links (legado://import/bookSource?src=…) carry the list's address.
-        if let link = URL(string: typed), let inner = NovelSources.importAddress(link) { typed = inner.absoluteString }
+        if let link = URL(string: typed), NovelSources.importAddress(link) != nil { return Self.unsupportedCustomSource }
         do {
             // An Apple Podcasts link (pasted alone or in the words its Share button copies) subscribes to the show's own
             // feed, which Apple's directory names, as a pasted feed does. Through `PodcastLibrary.refresh`, so a show
             // whose feed refuses this network still comes in, its episodes from the directory.
-            if let appleID = PodcastDirectory.appleID(in: typed) {
-                guard let listed = try await PodcastDirectory.feed(appleID: appleID, http: http) else {
-                    return L10n.text("This show has no public feed in Apple Podcasts, so it can't be added. Shows that play only in Apple Podcasts, such as subscriber-only shows, can't be followed in other apps.")
-                }
-                guard !Task.isCancelled, origin == importOrigin else { throw CancellationError() }
-                let known = podcasts.isSubscribed(listed.feed)
-                let fetched = try await podcasts.refresh(listed.feed, appleID: appleID, http: http)
-                guard !Task.isCancelled, origin == importOrigin else { throw CancellationError() }
-                podcasts.subscribe(fetched.show, episodes: fetched.episodes)
-                notice = known ? L10n.text("You already subscribe to the podcast “%@”.", fetched.show.title)
-                    : L10n.text("Subscribed to the podcast “%@”. Listen in Music › Podcasts.", fetched.show.title)
-                if address == nil { subscriptionAddress = ""; subscriptionName = "" }
-                return nil
-            }
+            if PodcastDirectory.appleID(in: typed) != nil { return Self.unsupportedCustomSource }
             let url = try WebAddress.resolve(typed: typed)
             let staging = presenter == nil ? nil : ImportScript()
             guard let fetched = try await SubscriptionImportCheck.owned(by: origin, current: { importOrigin }, {
                 try await http.subscriptionImport(url, fresh: true, staging: staging)
             }) else { throw CancellationError() }
             switch fetched {
-            case .subscription(let value):
+            case .subscription(let original):
+                let value = original.videoOnly()
                 let title = (address == nil ? subscriptionName : (name ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)
                 // Only when the viewer asked for it, check the sources and live playlists first (#3216). With anything
                 // failed or not checked, the subscription waits for their pick in the review sheet of the page that
@@ -1467,70 +1462,15 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
                 let added = entries.filter { entry in !subscriptions.contains { $0.address == entry.address } }
                 subscriptions += added
                 notice = L10n.text("This address lists %lld subscriptions. They were added switched off; turn on the ones you want.", added.count)
-            case .radioPlaylist(let stations):
-                // Kept with Music › Radio, which refreshes it; the address as typed, since a redirect may move.
-                let title = (address == nil ? subscriptionName : (name ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)
-                RadioStations.shared.keep(stations, from: url, name: title)
-                notice = L10n.text("Added a radio playlist (%lld stations). Listen in Music › Radio.", stations.count)
-            case .comicSources(let count):
-                // Comic source lists feed Manga (and show it); they are listed under Subscriptions too.
-                // The name typed for it is kept, as a book source list's is (#3501).
-                let title = (address == nil ? subscriptionName : (name ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)
-                MangaStore.shared.addRepository(url, name: title)
-                notice = L10n.text("Added a Venera comic source list (%lld sources). Choose the ones to install in Comic Sources.", count)
-            case .novelSources(let count, let data):
-                // Book source lists feed Novels (and show it); they are listed under Subscriptions too.
-                let title = (address == nil ? subscriptionName : (name ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)
-                try NovelStore.shared.addList(url, data: data, name: title)
-                notice = L10n.text("Added a Legado book source list (%lld sources). Search and read in Novels.", count)
-            case .novelIndex(let offers):
-                // A page of lists (or a Legado subscription source that opens one): Book Sources offers them one by one.
-                NovelStore.shared.offer(offers)
-                notice = L10n.text("This page lists %lld Legado book source lists. Choose the ones to add in Settings › Novels › Book Sources.", offers.count)
-            case .lxMusicSource(let script):
-                // An LX Music source plays music, so it joins Music's own sources (#1177). A file's copy has no address
-                // to fetch it again from.
-                let added = Set(LXSourceLibrary.shared.sources.map(\.id))
-                guard !Task.isCancelled, origin == importOrigin else { throw CancellationError() }
-                let source = try await LXSourceLibrary.shared.add(script: script, origin: ImportedFiles.isImported(url.absoluteString) ? nil : url)
-                notice = added.contains(source.id) ? L10n.text("“%@” is already added.", source.info.name)
-                    : L10n.text("Added the LX Music source “%@”. Music plays songs through it; manage it in Sources › Music.", source.info.name)
+            case .radioPlaylist, .comicSources, .novelSources, .novelIndex, .lxMusicSource:
+                return Self.unsupportedCustomSource
             case .alist(let servers):
                 // AList servers are browsed in Cloud Files, not merged as sources.
                 let saved = try AListServers.add(servers)
                 notice = saved.count == 1 ? L10n.text("Added the AList server %@. Browse it in Cloud Files.", saved[0].name)
                     : L10n.text("Added %lld AList servers. Browse them in Cloud Files.", saved.count)
-            case .feed(let address, let document) where PodcastFeed.isPodcast(document):
-                // A feed of sound files is a podcast: it goes to Music › Podcasts, not RSS (#7406).
-                let episodes = PodcastFeed.episodes(document, feed: address)
-                let show = PodcastFeed.show(document, feed: address, episodes: episodes)
-                let known = podcasts.isSubscribed(address)
-                podcasts.subscribe(show, episodes: episodes)
-                if known { Task { try? await podcasts.refresh(address) } }
-                notice = known ? L10n.text("You already subscribe to the podcast “%@”.", show.title)
-                    : L10n.text("Subscribed to the podcast “%@”. Listen in Music › Podcasts.", show.title)
-            case .feed(let address, let document):
-                // An RSS/Atom feed feeds the RSS section (#6035); adding it again refreshes it.
-                let known = FeedLibrary.shared.subscription(address) != nil
-                let feed = FeedLibrary.shared.add(address, document: document)
-                notice = known ? L10n.text("“%@” is already added; its articles were refreshed.", feed.title)
-                    : L10n.text("Added the RSS feed “%@” (%lld articles). Read it in RSS.", feed.title, document.items.count)
-            case .feedList(let outlines):
-                // An OPML list adds every feed it names at once (#6035); their articles arrive on
-                // each feed's first refresh, so importing a directory fetches nothing more.
-                // Outlines marked `type="podcast"` go to Music › Podcasts instead.
-                let (added, podcastCount) = importFeedList(outlines)
-                if podcastCount == 0 {
-                    notice = added == outlines.count
-                        ? L10n.text("Added %lld RSS feeds from this list. Read them in RSS.", added)
-                        : L10n.text("Added %lld RSS feeds from this list; %lld were already added. Read them in RSS.",
-                                    added, outlines.count - added)
-                } else {
-                    notice = added == outlines.count
-                        ? L10n.text("Added %lld feeds from this list.", added)
-                        : L10n.text("Added %lld feeds from this list; %lld were already added.",
-                                    added, outlines.count - added)
-                }
+            case .feed, .feedList:
+                return Self.unsupportedCustomSource
             }
             if address == nil { subscriptionAddress = ""; subscriptionName = "" }
             saveSubscriptionList()
@@ -2032,51 +1972,19 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         // added by hand is refreshed in place, never duplicated.
         var routed: Set<String> = []
         for (entry, result) in results {
-            let url = try? WebAddress.resolve(entry.address)
-            let name = entry.name.isEmpty ? nil : entry.name
             switch result {
             case .success(.subscription(let value)): keep(value, for: entry)
             case .success(.directory(let listed)):
                 guard let index = subscriptions.firstIndex(where: { $0.address == entry.address }) else { continue }
                 let known = Set(subscriptions.map(\.address))
                 subscriptions.replaceSubrange(index...index, with: listed.filter { !known.contains($0.address) })
-            case .success(.comicSources):
-                guard let url else { continue }
-                MangaStore.shared.addRepository(url, name: name)
-                routed.insert(entry.address)
-            case .success(.novelSources(_, let data)):
-                guard let url else { continue }
-                do {
-                    try NovelStore.shared.addList(url, data: data, name: name)
-                    routed.insert(entry.address)
-                } catch { fail(entry, error) }
-            case .success(.radioPlaylist(let stations)):
-                guard let url else { continue }
-                RadioStations.shared.keep(stations, from: url, name: name)
-                routed.insert(entry.address)
-            case .success(.novelIndex(let offers)):
-                NovelStore.shared.offer(offers)
-                routed.insert(entry.address)
+            case .success(.comicSources), .success(.novelSources), .success(.radioPlaylist), .success(.novelIndex), .success(.lxMusicSource):
+                fail(entry, TVError.unsupported(Self.unsupportedCustomSource))
             case .success(.alist(let servers)):
                 _ = try? AListServers.add(servers)
                 routed.insert(entry.address)
-            case .success(.lxMusicSource(let script)):
-                guard let url else { continue }
-                do {
-                    _ = try await LXSourceLibrary.shared.add(script: script, origin: ImportedFiles.isImported(url.absoluteString) ? nil : url)
-                    routed.insert(entry.address)
-                } catch { fail(entry, error) }
-            case .success(.feed(let address, let document)) where PodcastFeed.isPodcast(document):
-                // A feed of sound files goes to Music › Podcasts, as it does when added (#7406).
-                let episodes = PodcastFeed.episodes(document, feed: address)
-                podcasts.subscribe(PodcastFeed.show(document, feed: address, episodes: episodes), episodes: episodes)
-                routed.insert(entry.address)
-            case .success(.feed(let address, let document)):
-                _ = FeedLibrary.shared.add(address, document: document)
-                routed.insert(entry.address)
-            case .success(.feedList(let outlines)):
-                _ = importFeedList(outlines)
-                routed.insert(entry.address)
+            case .success(.feed), .success(.feedList):
+                fail(entry, TVError.unsupported(Self.unsupportedCustomSource))
             case .failure(let error):
                 Diagnostics.shared.failure("subscription", "refresh host=\(URL(string: entry.address)?.host() ?? "-")", error)
                 fail(entry, error)
@@ -2113,7 +2021,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             moveSavedState(from: old, to: value.origin)
         }
         subscriptionErrors[entry.address] = nil
-        DeveloperServer.shared.follow(value)
+        DeveloperServer.shared.follow(value.videoOnly())
         if persistsChanges, let data = try? JSONEncoder().encode(value) { try? Self.save(data, to: file(for: entry)) }
     }
     private func saveSubscriptionList() {
@@ -2438,15 +2346,16 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         return await Task.detached(priority: .utility) { [document] in
             var full = document
             await BackupSources.snapshot(into: &full, comics: mainSources)
-            return full
+            return full.customVideoBackup()
         }.value
     }
 
     /// Restores a backup: each profile into the one with its id (the main profile is always here), else one with its name,
     /// else a new one; then the app's sources and servers. The open profile's new subscriptions load before it returns,
     /// from `copies` when the sending device had them. `signIns` go in before anything slow, so leaving halfway keeps them.
-    func restoreBackup(_ document: BackupDocument, mode: BackupMode, signIns: [TransferSignIn] = [], copies: TransferCopies = TransferCopies(),
+    func restoreBackup(_ original: BackupDocument, mode: BackupMode, signIns: [TransferSignIn] = [], copies: TransferCopies = TransferCopies(),
                        progress: RestoreProgress? = nil) async -> BackupReport {
+        let document = original.customVideoBackup()
         var report = BackupReport()
         Diagnostics.shared.record(.info, "backup", "restore mode=\(mode.rawValue) profiles=\(document.profiles.count) version=\(document.version) parts=\(document.parts?.count ?? -1)")
         // Copy from iPhone or iPad can leave parts out: those stay as they are here, even on Replace.
@@ -2526,7 +2435,6 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             // What didn't answer in time gets another try once the page is done.
             Task {
                 await restoreSubscriptionWhenIdle()
-                await NovelSources.shared.downloadMissing(after: 0)
             }
         }
         return report
@@ -2603,7 +2511,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     private func rebuildSubscription(resetting: Bool = true) {
         if resetting { searchModel.reset(); recommendationModel.reset() }
         let enabled = subscriptions.filter(\.enabled).compactMap { entry in
-            documents[entry.address]?.filtered(sites: entry.sitesEnabled, live: entry.liveEnabled)
+            documents[entry.address]?.filtered(sites: entry.sitesEnabled, live: entry.liveEnabled).videoOnly()
         }
         // Only an explicitly enabled subscription may supply service metadata. Ignore the old automatic cache.
         CloudSources.current = enabled.first(where: CloudSources.accepts)

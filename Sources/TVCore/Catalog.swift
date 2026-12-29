@@ -290,7 +290,7 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
         guard openedID != id, !openedID.isEmpty else { return self }
         return Video(id: openedID, name: name, poster: poster, posterHeaders: posterHeaders, year: year, remarks: remarks,
                      synopsis: synopsis, episodes: episodes, category: category, action: action, credits: credits,
-                     doubanID: doubanID, tagIDs: tagIDs, durationMinutes: durationMinutes)
+                     doubanID: doubanID, tagIDs: tagIDs, durationMinutes: durationMinutes, updatedAt: updatedAt)
     }
     public init?(json: [String: JSONValue], origin: URL) {
         guard let id = json["vod_id"]?.string, !id.isEmpty else { return nil }

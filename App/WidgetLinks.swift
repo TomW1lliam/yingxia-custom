@@ -1,8 +1,16 @@
 #if os(iOS) || os(macOS)
 import SwiftUI
 import TVCore
-import WidgetData
 
+#if os(iOS)
+// Preserve normal video Shortcuts and deep links, not widget commands.
+@MainActor enum WidgetBridge {
+    static func connect(_ store: Store) { AppLinkBridge.store = store }
+    static func handle(_ url: URL, store: Store) -> Bool { false }
+    static func playLiked(_ store: Store, shuffled: Bool, from start: String? = nil) {}
+}
+#else
+import WidgetData
 /// What the widgets ask of the app (Docs/widgets.md): their links (`yingxia://widget/...`) and their buttons' intents.
 @MainActor enum WidgetBridge {
     /// Connects the intents in Widgets/Shared/WidgetIntents.swift to this store. Called at launch, before an intent
@@ -182,6 +190,8 @@ import WidgetData
 #endif
 
 #if os(iOS) || os(macOS)
+#endif
+
 /// The app's own deep links (`AppLink`, #6550, #3142) and the Shortcuts actions built on them (App/MusicIntents.swift):
 /// Global Search, a source's page, Play a URL and Continue Watching, reached from other apps and Shortcuts.
 @MainActor enum AppLinkBridge {
@@ -232,6 +242,9 @@ import WidgetData
             store.resume(entry)
             return .done
         case .continueReading:
+            #if os(iOS)
+            return .noReading
+            #else
             // Whichever was read most recently: a shelf book (audiobooks too) or a comic (#8377).
             let book = NovelLibrary.shown(NovelStore.shared.shelf).max { $0.updated < $1.updated }
             let comic = MangaStore.shared.history.max { $0.updated < $1.updated }
@@ -244,6 +257,7 @@ import WidgetData
                 return .noReading
             }
             return .done
+            #endif
         }
     }
 

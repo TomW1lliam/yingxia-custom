@@ -484,15 +484,7 @@ struct DiscoverDetailView: View {
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 0)
-                #if os(iOS)
                 wideActions
-                #else
-                // Who watched it goes above the buttons where one line has no room for both.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { AudienceRow(item: followItem); wideActions }
-                    VStack(alignment: .trailing, spacing: 12) { AudienceRow(item: followItem); wideActions }
-                }
-                #endif
             }
             if !overview.isEmpty || airing != nil {
                 Rectangle().fill((dark ? Color.white : Color.black).opacity(0.18)).frame(height: 1)
@@ -556,10 +548,6 @@ struct DiscoverDetailView: View {
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("discover.detail.overview")
             ratings(size: 15)
-            #if !os(iOS)
-            // Who watched it: the latest faces, opening the Audience page.
-            AudienceRow(item: followItem)
-            #endif
             if model.loading, details == nil { ProgressView().padding(10) }
         }
         .padding(.horizontal, 20).padding(.bottom, 0)
@@ -2510,12 +2498,9 @@ extension DiscoverDetailView {
                     Text(overview).font(.system(size: 28)).lineLimit(2).lineSpacing(4)
                     Text(metadata).font(.system(size: 26)).opacity(0.65).lineLimit(1)
                     ratings(size: 28)
-                    AudienceRow(item: followItem)
                     if model.loading, details == nil { ProgressView() }
                 }
                 .frame(maxWidth: 1150, alignment: .leading)
-                // The whole column is the section, so Right from the actions finds who watched: it sits below the
-                // actions' foot, and a section only as big as the row itself was never in Right's path.
                 .focusSection()
             }
         }

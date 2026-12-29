@@ -79,6 +79,14 @@ extension Subscription {
                             sites: sites ? self.sites : [], lives: live ? lives : [], raw: raw)
     }
 
+    /// A video-only active view. Preserve raw parsing/services and live playlists.
+    /// Never classify sources by their display name, domain or a particular resource provider.
+    public func videoOnly() -> Subscription {
+        Subscription(origin: origin, importedAt: importedAt,
+                     sites: sites.filter { $0.isCloudFiles || SourceMediaKinds.kind($0, origin: $0.origin(or: origin)) != .music },
+                     lives: lives, raw: raw)
+    }
+
     /// Several subscriptions shown as one, in the order given.
     ///
     /// Each source keeps its own subscription (`provenance`), so it resolves and runs as it did
