@@ -1,8 +1,10 @@
 #!/bin/bash
-# Build an unsigned, public-source iPad baseline on an Apple-silicon Mac.
-# Keep upstream application code intact until this baseline builds successfully.
+# Build the unsigned public-source iPad app on an Apple-silicon Mac.
+# Split dependency and app work so successful native library caches survive a Swift compile failure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+PHASE="${1:-all}"
+case "$PHASE" in all|dependencies|app) ;; *) echo "usage: $0 [all|dependencies|app]" >&2; exit 2 ;; esac
 
 export AETHER="${AETHER:-0}"
 export JOBS="${JOBS:-2}"
@@ -25,6 +27,7 @@ run() {
   "$@"
   df -h .
 }
+if [ "$PHASE" != app ]; then
 run Scripts/build-java-host.sh
 run Scripts/build-script-host.sh
 run Scripts/build-python-host.sh
@@ -45,6 +48,8 @@ run Scripts/build-apple-libass.sh
 run Scripts/build-apple-sherpa-onnx.sh
 run Scripts/build-apple-mpv.sh
 run Scripts/build-apple-aether.sh
+fi
+if [ "$PHASE" = dependencies ]; then exit 0; fi
 run xcodegen generate
 run Scripts/xcodebuild-cached.sh -project TVBox.xcodeproj -scheme TVBox-iOS \
   -configuration Debug -destination 'generic/platform=iOS' \
@@ -60,6 +65,10 @@ test -s "$APP/Frameworks/NodeMobile.framework/NodeMobile"
 test -s "$APP/NodeHost/main.mjs"
 test -s "$APP/Frameworks/Python.framework/Python"
 test -s "$APP/PythonHost/host.py"
+# The video-only app no longer embeds the iOS widget extension.
+if [ -d "$APP/PlugIns" ] && find "$APP/PlugIns" -name "*.appex" -print -quit | grep -q .; then
+  echo "Unexpected embedded app extension in custom iPad build" >&2; exit 1
+fi
 xcrun lipo -verify_arch arm64 "$APP/TVBox-iOS"
 Scripts/check-java-host.sh "$APP/JavaHost/host.jar"
 Scripts/check-aether-frameworks.sh "$APP"
@@ -71,10 +80,10 @@ fi
 rm -rf "$OUT/Payload"
 mkdir -p "$OUT/Payload"
 ditto "$APP" "$OUT/Payload/TVBox-iOS.app"
-IPA="$OUT/Yingxia-Custom-baseline-unsigned.ipa"
+IPA="$OUT/Yingxia-Custom-unsigned.ipa"
 rm -f "$IPA"
 (cd "$OUT" && zip -qry -y "$(basename "$IPA")" Payload)
 unzip -tq "$IPA"
 git rev-parse HEAD > "$OUT/commit.txt"
 shasum -a 256 "$IPA" > "$OUT/sha256.txt"
-printf '\nUnsigned baseline: %s\n' "$IPA"
+printf '\nUnsigned custom app: %s\n' "$IPA"

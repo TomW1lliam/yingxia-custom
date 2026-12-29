@@ -489,21 +489,8 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     /// added, as Manga and Novels do with theirs: the sources page lets anyone add one, and without the
     /// section there is nowhere to play it from (#7209).
     var automaticHiddenSections: [AppSection] {
-        // Cloud Files is part of Sources now: a signed-in drive's tile there opens its files. The section stays so saved
-        // tab orders and launch pages still read; it is never listed.
-        var hidden: [AppSection] = extrasUnlocked || !lxSources.isEmpty ? [.files] : [.music, .files]
-        // Novels/Manga stay findable once extras are unlocked (their welcome pages explain adding a source,
-        // #6091), and while the shelf still holds books even if every list was deleted.
-        if !extrasUnlocked, MangaStore.shared.repositories.isEmpty, MangaStore.shared.sources.isEmpty,
-           MangaStore.shared.favorites.isEmpty, MangaStore.shared.history.isEmpty,
-           MangaStore.shared.cloudLibraries.libraries.isEmpty { hidden.append(.manga) }
-        if Self.novelsHidden(extrasUnlocked: extrasUnlocked, lists: NovelStore.shared.lists.count,
-                             shelf: NovelStore.shared.shelf.count, offers: NovelStore.shared.offers.count) {
-            hidden.append(.novels)
-        }
-        // RSS is on the Sources page now (Sources › RSS); like Cloud Files, the section stays only so saved values read.
-        hidden.append(.rss)
-        return Self.withListeningPages(hidden, audiobooks: hasAudiobooks)
+        // The video-only profile keeps these legacy values decodable but never lists them.
+        AppSection.allCases.filter { AppSection.customExcluded.contains($0) || $0 == .files || $0 == .rss }
     }
     /// Whether the Audiobooks page has anything to show: an audiobook on the bookshelf (#8044), or an audiobook source
     /// to browse from it (#10045). `hiddenSections` asks this, so it can't ask back whether Novels is hidden.
@@ -2186,35 +2173,11 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
                       apply: { aliases.adopt(Dictionary($0.map { ($0.id, $0.value) }, uniquingKeysWith: { first, _ in first })) })
         // AList, WebDAV and Emby servers, by address only: passwords stay in the local file (#2884).
         sync.register("alistServers", current: { AListServers.syncValues }, apply: { AListServers.adopt($0) })
-        // The listener's playlists, liked albums and playlists, and liked artists (#1982, #4851, #5389). Liked songs are
-        // favorites, above. A playlist too big for iCloud's room goes by name only (`MusicPlaylists.syncValues`).
-        let playlists = playlists
-        sync.register("musicPlaylists", current: { playlists.syncValues() }, apply: { playlists.adopt($0) })
-        sync.register("musicCollections", current: { favorites.collectionSyncValues }, apply: { favorites.adoptCollections($0) })
-        sync.register("musicArtists", current: { favorites.artistSyncValues }, apply: { favorites.adoptArtists($0) })
-        // Liked songs of the listener's own servers and folders, apart from "favorites", which older builds read whole.
-        sync.register("musicOwnSongs", current: { favorites.ownSongSyncValues }, apply: { favorites.adoptOwnSongs($0) })
-        // Recently Played, as Continue Watching and Continue Reading are: newest change wins (#10359).
-        let musicLibrary = music.library
-        sync.register("musicHistory", delay: .seconds(30), modifiedAt: { $0.playedAt },
-                      current: { musicLibrary.historySyncValues }, apply: { musicLibrary.adoptHistory($0) })
         // The Favorites page's pins and folders (#7190, #1540), apart from "favorites" for the same reason.
         sync.register("favoritePins", current: { favorites.pinSyncValues }, apply: { favorites.adoptPins(CloudSync.ordered($0)) })
         sync.register("favoriteFolders", current: { favorites.folderSyncValues }, apply: { favorites.adoptFolders($0.map(\.value)) })
-        // Podcast subscriptions, and the newest listening places (#7406), as Continue Watching's are: newest change wins.
-        let podcasts = podcasts
-        sync.register("podcasts", current: { podcasts.syncValues }, apply: { podcasts.adopt($0) })
-        sync.register("podcastProgress", delay: .seconds(30), modifiedAt: { $0.updated },
-                      current: { podcasts.progressSyncValues() }, apply: { podcasts.adoptProgress($0) })
-        podcasts.onShowsChange = { sync.changed("podcasts") }
-        podcasts.onProgressChange = { sync.changed("podcastProgress") }
         favorites.onPinsChange = { sync.changed("favoritePins") }
         favorites.onFoldersChange = { sync.changed("favoriteFolders") }
-        playlists.onChange = { sync.changed("musicPlaylists") }
-        favorites.onCollectionsChange = { sync.changed("musicCollections") }
-        favorites.onArtistsChange = { sync.changed("musicArtists") }
-        favorites.onOwnSongsChange = { sync.changed("musicOwnSongs") }
-        music.library.onHistoryChange = { sync.changed("musicHistory") }
         favorites.onChange = { sync.changed("favorites") }
         followed.onChange = { sync.changed("followedShows") }
         titles.onChange = { sync.changed("followedTitles") }
@@ -2241,48 +2204,16 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     /// comic sources and repositories, book source lists and switches, live plugins, the comic favorites and Continue
     /// Reading, and the bookshelf with its reading places. Reading places wait longer between writes, like Continue Watching.
     private func setUpSourceSync(_ sync: CloudSync) {
-        let lx = LXSourceLibrary.shared, extensions = MusicExtensionLibrary.shared, manga = MangaSources.shared
-        let novels = NovelSources.shared, plugins = LivePlugins.shared
+        let plugins = LivePlugins.shared
         let skipDefaults = playbackDefaults
         sync.register("episodeSkipTimes", current: { EpisodeSkipSettings.syncValues(defaults: skipDefaults) },
                       apply: { EpisodeSkipSettings.adopt($0, defaults: skipDefaults) })
-        sync.register("musicSources", current: { lx.syncValues }, apply: { lx.adopt($0) })
-        // The play order itself (#8367), ranked like the pinned sources: provider IDs only, no channel keys.
-        sync.register("musicSearchOrder", current: { CloudSync.ranks(MusicSearchOrder.saved().map(\.rawValue)) },
-                      apply: { MusicSearchOrder.adopt(CloudSync.ordered($0).map(MusicProviderID.init(rawValue:))) })
-        sync.register("musicExtensions", current: { extensions.syncValues }, apply: { extensions.adopt($0) })
-        #if !os(tvOS)
-        // Each extension's Allow for Source Variables and cookies (#7304), after the extensions so one arriving takes
-        // its answer in the same merge. Apple TV never asks, and takes none.
-        sync.register("musicExtensionAccess", current: { extensions.accessSyncValues() }, apply: { extensions.adoptAccess($0) })
-        #endif
-        sync.register("mangaRepositories", current: { manga.syncRepositories }, apply: { manga.adoptRepositories($0) })
-        sync.register("mangaSources", current: { manga.syncValues }, apply: { manga.adopt($0) })
-        sync.register("novelLists", current: { novels.syncLists }, apply: { novels.adoptLists($0) })
-        sync.register("novelSwitches", current: { novels.syncSwitches }, apply: { novels.adoptSwitches($0) })
         sync.register("livePluginSources", current: { plugins.syncSources }, apply: { plugins.adoptSources($0) })
         sync.register("livePlugins", current: { plugins.syncInstalled }, apply: { plugins.adoptInstalled($0) })
-        sync.register("mangaFavorites", current: { MangaLibrary.syncValues(MangaStore.shared.favorites) },
-                      apply: { MangaStore.shared.adoptFavorites($0) })
-        sync.register("mangaHistory", delay: .seconds(30), modifiedAt: { $0.updated }, current: { MangaLibrary.syncValues(MangaStore.shared.history) },
-                      apply: { MangaStore.shared.adoptHistory($0) })
-        // A book's place orders by when it moved; its bookmarks by when they were noticed, keeping the newer place
-        // (`CloudSyncLedger.note`).
-        sync.register("novelShelf", delay: .seconds(30), movedAt: { $0.updated }, combining: NovelLibrary.combining,
-                      current: { NovelLibrary.syncValues(NovelStore.shared.shelf) }, apply: { NovelStore.shared.adoptShelf($0) })
         guard sourceSyncObservers.isEmpty else { return }
         let kinds: [(Notification.Name, [String])] = [
             (EpisodeSkipSettings.changed, ["episodeSkipTimes"]),
-            (LXSourceLibrary.changed, ["musicSources"]),
-            (MusicSearchOrder.changed, ["musicSearchOrder"]),
-            (MusicExtensionLibrary.changed, ["musicExtensions", "musicExtensionAccess"]),
-            (MusicExtensionAccess.changed, ["musicExtensionAccess"]),
-            (MangaSources.changed, ["mangaRepositories", "mangaSources"]),
-            (NovelSources.savedNotification, ["novelLists", "novelSwitches"]),
             (LivePlugins.changed, ["livePluginSources", "livePlugins"]),
-            (MangaStore.favoritesChanged, ["mangaFavorites"]),
-            (MangaStore.historyChanged, ["mangaHistory"]),
-            (NovelStore.shelfChanged, ["novelShelf"]),
         ]
         sourceSyncObservers = kinds.map { name, keys in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in

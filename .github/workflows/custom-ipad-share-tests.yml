@@ -21,4 +21,8 @@ jobs:
       - name: Parse the edited Apple UI and catalog files
         run: |
           swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex Sources/TVCore/Catalog.swift Sources/TVCore/CloudShareCatalog.swift
-          swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/SitesView.swift App/CloudShareResultsView.swift
+          swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/SitesView.swift App/CloudShareResultsView.swift App/RootView.swift App/MoreView.swift App/Store.swift App/SourcesLibraryView.swift App/TVBoxApp.swift App/SettingsView.swift App/AccountStore.swift
+      - name: Check packaging configuration
+        run: |
+          bash -n Scripts/build-custom-ipad.sh
+          if grep -q 'YingxiaWidgets-iOS' project.yml; then echo 'Unexpected widget target'; exit 1; fi

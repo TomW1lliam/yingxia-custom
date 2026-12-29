@@ -32,6 +32,11 @@ import TVCore
     private static let appleWebKey = "account.appleWeb"
 
     init() {
+        #if os(iOS)
+        // A video-only custom app does not restore or publish an official Yingxia identity.
+        // Leave other account credentials untouched; source and drive authentication are independent.
+        YingxiaMember.current = nil
+        #else
         // The keychain outlives the app on iPhone and Apple TV: an app installed again starts signed out.
         if !UserDefaults.standard.bool(forKey: Self.ownsKeychainKey) {
             AccountKeychain.save(nil)
@@ -56,6 +61,7 @@ import TVCore
                                                object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.checkAppleCredential(told: true) }
         }
+        #endif
     }
 
     /// Sign in with Apple was revoked for this app: an account whose one way in was Apple signs out here
@@ -99,7 +105,11 @@ import TVCore
 
     /// TestFlight, the Mac download, and sideloaded builds support Pro and in-app code redemption.
     var proAvailable: Bool {
+        #if os(iOS)
+        false
+        #else
         !Distribution.isAppStore || Distribution.isTestFlight || sandboxAppTransaction == true
+        #endif
     }
 
     /// TestFlight can lack a receipt, so also check the verified StoreKit app transaction.

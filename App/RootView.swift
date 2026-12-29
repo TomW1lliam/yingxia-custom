@@ -27,7 +27,9 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
     /// Pages the app can open on: places one browses from, not Search, Settings or a folded tab (#1673). Holidays
     /// is there too (#9639): chosen, it opens only while a holiday's page is in the tabs (`Store.openingSection`).
-    static let launchChoices: [AppSection] = [.home, .discover, .live, .music, .manga, .novels, .sites, .files, .favorites, .downloads, .festival]
+    static let launchChoices: [AppSection] = [.home, .discover, .live, .sites, .files, .favorites, .downloads]
+    /// Old stored values remain decodable, but cannot navigate to an omitted module.
+    static let customExcluded: Set<AppSection> = [.music, .manga, .novels, .podcasts, .audiobooks, .nowPlaying, .messages, .festival, .activity1, .activity2, .activity3]
     /// The raw values are also saved settings and QA arguments, so the offline cache keeps its old one.
     var title: String {
         if let activity { return activity.title.text() }
@@ -185,7 +187,7 @@ struct RootView: View {
     private var sections: [AppSection] {
         #if os(iOS)
         // The iPad's sidebar, in the order set in Settings > Edit Tab Bar (#427).
-        return Festivals.shared.placing(PhoneTabs.sidebar(stored: storedTabs, hiding: store.hiddenSections))
+        return PhoneTabs.sidebar(stored: storedTabs, hiding: store.hiddenSections)
         #else
         #if os(tvOS)
         // In the order set in Settings › Sidebar, without the sections switched off there (#5975).
@@ -382,7 +384,7 @@ struct RootView: View {
     private var inMore: [AppSection] { phoneArrangement.more }
     /// The bar and More as arranged in the tab bar editor, with the Holidays tab in the bar while a holiday lasts.
     private var phoneArrangement: PhoneTabs {
-        Festivals.shared.placing(PhoneTabs(stored: storedTabs).arranged(slots: barSlots, hiding: store.hiddenSections), slots: barSlots)
+        PhoneTabs(stored: storedTabs).arranged(slots: barSlots, hiding: store.hiddenSections)
     }
     private var barSlots: Int { PhoneTabs.slots(horizontal: tabSizes.horizontal, vertical: tabSizes.vertical) }
     private var tabSizes: TabSizeClasses { tabSizeClasses ?? TabSizeClasses(horizontal: sizeClass, vertical: verticalSizeClass) }
@@ -417,6 +419,7 @@ struct RootView: View {
             // button to it (Watch Now's Continue Watching, a search for a title) opened More's list instead (#9493). Its
             // page opens over the one the viewer is on, so Back returns there.
             .onChange(of: store.section) { previous, section in
+                if AppSection.customExcluded.contains(section) { store.section = tabs.contains(previous) && !AppSection.customExcluded.contains(previous) ? previous : .home; return }
                 guard previous != section, opensOverPage(section), let under = tabs.contains(previous) ? previous : tabs.first else { return }
                 store.section = under
                 sectionPaths.path(for: under).opener(Route { AnyView(SectionPage(section: section).tvDefaultControls()) })
@@ -853,7 +856,7 @@ struct SectionPage: View {
         if section == .home || section == .discover { marked.assistantEntry(section) }
         else { marked.assistantEntry(section).bandlessToolbar() }
         #else
-        if section == .home || section == .discover || section == .music { marked.assistantEntry(section) } else { marked }
+        marked
         #endif
     }
     /// Every section's page carries the reminder while incognito is on (#3021).
@@ -864,11 +867,7 @@ struct SectionPage: View {
         case .discover: DiscoverView()
         case .search: GlobalSearchView()
         case .live: LiveView()
-        case .music: MusicView()
-        case .podcasts: PodcastsView()
-        case .audiobooks: NovelShelfView(onlyAudio: true)
-        case .manga: MangaView()
-        case .novels: NovelView()
+        case .music, .podcasts, .audiobooks, .manga, .novels: EmptyView()
         case .rss: FeedView()
         case .sites: SourcesLibraryView()
         case .files: CloudFilesView()
@@ -876,9 +875,7 @@ struct SectionPage: View {
         case .downloads: DownloadsView()
         case .history: PlaybackHistoryView()
         case .settings: SettingsView()
-        case .messages: MessagesView()
-        case .festival: FestivalSectionPage()
-        case .activity1, .activity2, .activity3: ActivitySectionPage(section: section)
+        case .messages, .festival, .activity1, .activity2, .activity3: EmptyView()
         // Not pages: their tabs and rows act in place (Incognito switches, Now Playing opens the player).
         case .nowPlaying, .more, .incognito: EmptyView()
         }
@@ -1687,7 +1684,7 @@ private struct PhoneRouteDestinations: ViewModifier {
             // `hidesMusicStrip` rides along for the same reason (#7915): Now Playing's stack sets it, and its
             // pushed pages are built here, where the stack's environment does not reach.
             route.build().environment(\.openRoute, openRoute).environment(\.hidesMusicStrip, hidesMusicStrip)
-                .environment(\.routePage, route.id).assistantPushedPage().blendingTabBar()
+                .environment(\.routePage, route.id).blendingTabBar()
                 .onAppear { ScreenTrail.page(route.name) }
                 .grows(from: route.cover).environment(\.coverZoomSpace, covers)
         }

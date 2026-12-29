@@ -310,7 +310,6 @@ targets:
     dependencies:
       - package: TVCore
         product: WidgetData
-      - target: YingxiaWidgets-iOS
     postBuildScripts:
       - name: Embed on-device Java runtime
         script: |
@@ -550,14 +549,6 @@ targets:
           CFBundleAlternateIcons: [AppIcon-MediaPocketGray, AppIcon-MediaLayers, AppIcon-PlayTriangle, AppIcon-SealMusic, AppIcon-ShibaManga, AppIcon-CatCinema, AppIcon-AnimalTrio, AppIcon-Panda, AppIcon-Arc, AppIcon-Classic, AppIcon-Aurora, AppIcon-Porcelain, AppIcon-Obsidian, AppIcon-Azure, AppIcon-Daybreak, AppIcon-Iris, AppIcon-Lagoon, AppIcon-RoseQuartz, AppIcon-Citrus, AppIcon-Cosmic, AppIcon-BlackGold, AppIcon-Pink]
   # Home Screen, desktop, Lock Screen and Control Center widgets (Docs/widgets.md). Links WidgetData only: none of
   # TVCore's runtimes. The two platforms' extensions share every source.
-  YingxiaWidgets-iOS:
-    templates: [WidgetExtension]
-    platform: iOS
-    settings:
-      YINGXIA_APP_ID: com.jo32.yingxia.ios
-      YINGXIA_APP_GROUP: group.$(YINGXIA_APP_ID)
-      CODE_SIGN_ENTITLEMENTS: Config/iOS/Widgets.entitlements
-      TARGETED_DEVICE_FAMILY: '1,2'
   YingxiaWidgets-macOS:
     templates: [WidgetExtension]
     platform: macOS

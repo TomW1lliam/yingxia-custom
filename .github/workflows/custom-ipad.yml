@@ -1,4 +1,4 @@
-name: Build unsigned iPad baseline
+name: Build unsigned iPad custom app
 
 on:
   push:
@@ -62,19 +62,48 @@ jobs:
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
           xcodebuild -version
           df -h .
-      - name: Build and verify unsigned device IPA
+      - name: Identify Xcode toolchain for native cache
+        id: toolchain
+        run: echo "version=$(xcodebuild -version | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Restore completed native frameworks
+        id: native-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/tvbox-ffmpeg/*/FFmpeg.xcframework
+            ~/Library/Caches/tvbox-libass/*/LibASS.xcframework
+            ~/Library/Caches/tvbox-mpv/*/MPV.xcframework
+            ~/Library/Caches/tvbox-sherpa-onnx/*/SherpaOnnx.xcframework
+          key: ipad-native-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('Scripts/build-apple-ffmpeg.sh', 'Scripts/build-apple-libass.sh', 'Scripts/build-apple-mpv.sh', 'Scripts/build-apple-sherpa-onnx.sh', 'Scripts/sherpa-onnx-extras/**', 'Vendor/**/Patches/**') }}
+      - name: Build source runtimes and native media dependencies
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p build/custom-ipad
-          bash Scripts/build-custom-ipad.sh 2>&1 | tee build/custom-ipad/build.log
+          bash Scripts/build-custom-ipad.sh dependencies 2>&1 | tee build/custom-ipad/build.log
+      - name: Cache completed native frameworks before app compilation
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/tvbox-ffmpeg/*/FFmpeg.xcframework
+            ~/Library/Caches/tvbox-libass/*/LibASS.xcframework
+            ~/Library/Caches/tvbox-mpv/*/MPV.xcframework
+            ~/Library/Caches/tvbox-sherpa-onnx/*/SherpaOnnx.xcframework
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - name: Compile custom app and verify unsigned device IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Scripts/build-custom-ipad.sh app 2>&1 | tee -a build/custom-ipad/build.log
       - name: Upload unsigned IPA
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Yingxia-Custom-baseline-unsigned
+          name: Yingxia-Custom-unsigned
           path: |
-            build/custom-ipad/Yingxia-Custom-baseline-unsigned.ipa
+            build/custom-ipad/Yingxia-Custom-unsigned.ipa
             build/custom-ipad/commit.txt
             build/custom-ipad/sha256.txt
           if-no-files-found: error
@@ -83,7 +112,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: iPad-baseline-build-log
+          name: iPad-custom-build-log
           path: build/custom-ipad/build.log
           if-no-files-found: ignore
           retention-days: 7

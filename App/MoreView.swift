@@ -32,10 +32,10 @@ struct PhoneTabs: Equatable {
     static func slots(horizontal: UserInterfaceSizeClass?, vertical: UserInterfaceSizeClass?) -> Int {
         horizontal == .regular && vertical == .regular ? wideBarSlots : barSlots
     }
-    static let standard = PhoneTabs(bar: [.home, .discover, .live, .search], more: [.music, .manga, .novels, .sites, .files, .history, .favorites, .downloads, .incognito, .messages, .settings, .podcasts, .audiobooks])
+    static let standard = PhoneTabs(bar: [.home, .discover, .live, .search], more: [.sites, .files, .history, .favorites, .downloads, .incognito, .settings])
     /// The iPad sidebar's order until the viewer arranges it, without the sections only the phone lists (`phoneOnly`).
     /// RSS (#6035) is not among them: it lives on the Sources page.
-    static let sidebarStandard: [AppSection] = [.home, .discover, .live, .music, .manga, .novels, .search, .sites, .files, .history, .favorites, .downloads, .incognito, .settings]
+    static let sidebarStandard: [AppSection] = [.home, .discover, .live, .search, .sites, .files, .history, .favorites, .downloads, .incognito, .settings]
     /// Pages the phone lists in More, or its tab bar, that the iPad's sidebar leaves out: Podcasts and Audiobooks are
     /// in Music's library there, as on the Mac and Apple TV.
     static let phoneOnly: Set<AppSection> = [.messages, .podcasts, .audiobooks]
@@ -61,7 +61,7 @@ struct PhoneTabs: Equatable {
     init(stored: String) {
         let halves = stored.split(separator: "|", omittingEmptySubsequences: false).map {
             // RSS was a section of its own until it moved into Sources: an order saved then still reads, without it.
-            $0.split(separator: ",").compactMap { AppSection(rawValue: String($0)) }.filter { $0 != .more && $0 != .rss && !AppSection.activities.contains($0) }
+            $0.split(separator: ",").compactMap { AppSection(rawValue: String($0)) }.filter { $0 != .more && $0 != .rss && !AppSection.customExcluded.contains($0) }
         }
         guard halves.count == 2, !halves[0].isEmpty else { self = .standard; return }
         let trimmed = stored.split(separator: "|").first?.split(separator: ",").last.map(String.init) == AppSection.more.rawValue

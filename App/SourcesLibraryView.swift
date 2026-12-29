@@ -582,9 +582,7 @@ struct SourcesLibraryView: View {
             case .local: localSection
             case .accounts: accountSection
             case .live: liveSection
-            case .music: musicSection
-            case .manga: mangaSection
-            case .novels: novelSection
+            case .music, .manga, .novels: EmptyView()
             case .rss: rssSection
             case .manage: manageSection(sites: store.subscription.map { store.orderedSites($0) } ?? [])
             }
@@ -856,12 +854,12 @@ struct SourcesLibraryView: View {
         return kinds
     }
     /// Music's sources show while Music does, or while LX Music sources are added (they came with a subscription).
-    private var showsMusic: Bool { !store.hiddenSections.contains(.music) || !store.lxSources.isEmpty }
+    private var showsMusic: Bool { false }
     private var hasLive: Bool { store.extrasUnlocked || !store.livePlugins.isEmpty || !store.allLiveSources.isEmpty }
     /// A comic source added by address or file has no source list behind it (#8342): the section, its page
     /// and its chip keyed on lists alone, so Comic Sources vanished once one such source was installed.
-    private var hasManga: Bool { !MangaStore.shared.repositories.isEmpty || !MangaStore.shared.sources.isEmpty }
-    private var hasNovels: Bool { !NovelStore.shared.lists.isEmpty || !NovelStore.shared.offers.isEmpty }
+    private var hasManga: Bool { false }
+    private var hasNovels: Bool { false }
     /// RSS shows with its first feed, added with Add a Source like any other subscription (#6035).
     private var hasFeeds: Bool { !FeedStore.shared.feeds.isEmpty }
 

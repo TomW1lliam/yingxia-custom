@@ -49,9 +49,9 @@ import TVCore
         StaleWindowFrames.remove()
         #endif
         #if os(iOS)
-        _ = MusicRemoteControl.shared
-        // A widget's music button can start the app in the background: its intent needs the store before any scene.
-        WidgetBridge.connect(Store.shared)
+        // This custom build retains local logs, but never uploads automatic error reports.
+        UserDefaults.standard.set(false, forKey: ErrorReports.key)
+        UserDefaults.standard.set(false, forKey: AgentSettings.enabledKey)
         DownloadsLifecycle.install()
         // The follow-update check's background leg registers before launch ends, as the scheduler requires.
         FollowNotifications.registerBackgroundTask()
@@ -64,8 +64,6 @@ import TVCore
         Task.detached(priority: .utility) { SecretMigration.run() }
         // Prepared plugins cleared while they were running go now, before one starts.
         Task.detached(priority: .utility) { PluginCache.finishClearing() }
-        // Comic pages coloured days ago and not read since.
-        Task.detached(priority: .utility) { MangaColoredPages.device.trim() }
         // The badge pack in Settings, fetched and saved for the player (BadgePacks).
         BadgePacks.refreshAtLaunch()
     }
@@ -93,19 +91,6 @@ import TVCore
                 .task { await ErrorReports.shared.start() }
                 // Discover's kept lists, read in the background now so the page opens complete, not built up under the viewer.
                 .task { if !store.hiddenSections.contains(.discover) { DiscoverPreload.start() } }
-                #if os(iOS) || os(macOS)
-                // Home Screen and desktop widgets (Docs/widgets.md): their buttons and links, and the snapshots they show.
-                .task {
-                    WidgetBridge.connect(store)
-                    #if DEBUG
-                    if await WidgetGalleryQA.runIfAsked() { return }
-                    #endif
-                    WidgetPublisher.shared.attach(store)
-                    #if DEBUG
-                    await WidgetGalleryQA.openLinkIfAsked(store)
-                    #endif
-                }
-                #endif
                 .task {
                     #if DEBUG
                     if QALaunch.section != nil || QALaunch.page != nil { await QALaunch.start(store); return }
@@ -118,20 +103,6 @@ import TVCore
                     // A daily WebDAV backup that is due (#3057): checked here and on leaving the app, never on a timer.
                     BackupCenter.shared.backUpIfDue(store)
                 }
-                .task {
-                    #if DEBUG
-                    if QALaunch.section != nil, UserDefaults.standard.string(forKey: "qaReleaseFeed") == nil { return }
-                    #endif
-                    // Builds before 1.1 recorded no version, so earlier use shows as a saved subscription.
-                    await updates.launched(returning: UserDefaults.standard.string(forKey: "subscriptionAddress") != nil)
-                }
-                .task {
-                    #if DEBUG
-                    if QALaunch.section != nil, UserDefaults.standard.string(forKey: "qaMessageFeed") == nil { return }
-                    #endif
-                    await announcements.check()
-                }
-                .task { await festivals.check() }
                 #if os(tvOS) || os(macOS)
                 .task { BilibiliCastController.shared.start(store) }
                 .onChange(of: store.extrasUnlocked) { _, unlocked in if unlocked { BilibiliCastController.shared.start(store) } }
@@ -163,19 +134,14 @@ import TVCore
                     }
                 }
                 #endif
-                #elseif os(iOS)
-                // Floating Lyrics (#5169): Picture in Picture while a song plays in the background, once switched on.
-                .task { MusicPictureLyrics.shared.start(store) }
                 #endif
                 #if os(iOS)
                 // Both links carry the app's one scheme, and only the action's host tells them apart.
                 .onOpenURL { url in
-                    if WidgetBridge.handle(url, store: store) { return }
                     // yingxia://transfer, from another device's Copy from iPhone or iPad code.
                     if let link = BackupTransferLink(url) { backupTransfer = link; return }
                     // yingxia://search, source, play and continue (#6550, #3142).
                     if AppLinkBridge.handle(url, store: store) { return }
-                    if MusicImportLink.handle(url, store: store) { return }
                     // A video or song from the share sheet or Open In plays (#2755); a .json, .m3u, .txt, .py or .js file
                     // adds a subscription (the document types in project.yml).
                     if Store.playsOpenedFile(url) { store.playLocalFile(url) }
@@ -193,12 +159,10 @@ import TVCore
                 .sheet(item: $backupTransfer) { BackupSendView(link: $0) }
                 #elseif os(macOS)
                 .onOpenURL { url in
-                    if WidgetBridge.handle(url, store: store) { return }
                     // yingxia://transfer, from another device's Copy from iPhone or iPad code.
                     if let link = BackupTransferLink(url) { backupTransfer = link; return }
                     // yingxia://search, source, play and continue (#6550, #3142).
                     if AppLinkBridge.handle(url, store: store) { return }
-                    if MusicImportLink.handle(url, store: store) { return }
                     // A file opened with Yingxia from Finder (the document types in project.yml): a video or song plays (#2755).
                     if Store.playsOpenedFile(url) { store.playLocalFile(url) }
                     // Copied away from the main thread: see `OpenedSubscriptionFile.open`.
@@ -220,29 +184,6 @@ import TVCore
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { SecretStores.refresh() }
                 }
-                // Songs played wait on the device and go to the music charts together (MusicListenReporter).
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .background { MusicListenReporter.shared.flush() } else if phase == .active { MusicListenReporter.shared.flushIfDue() }
-                    // Books read likewise, for the profile.
-                    if phase != .inactive { ReadingReporter.shared.flush() }
-                    if phase == .background { YearLogStore.shared.save() }
-                }
-                // The year on this device, for the recap: what the histories know, once the launch is over.
-                .task {
-                    YearLogStore.shared.records = { Profiles.shared.current.isMain }
-                    PlaybackHistory.shared.year = .shared
-                    MusicLibrary.shared.year = .shared
-                    try? await Task.sleep(for: .seconds(20))
-                    YearLogStore.shared.seedFromHistories()
-                }
-                // A day of use earns a point while signed in (Settings › Account).
-                .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .active { Task { await AccountStore.shared.markActiveDay() } }
-                }
-                // A Telegram sign-in the bot confirmed while the app was away is claimed on return (#5918).
-                .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .active { AccountStore.shared.resumeTelegram() }
-                }
                 .onChange(of: Incognito.shared.sessionID) { _, _ in DiscoverSources.discardStaleSearches() }
                 // A followed series may have aired new episodes since the last look (#1186), and a subscribed
                 // podcast published some (#8219): one check after the other.
@@ -253,8 +194,6 @@ import TVCore
                             #if os(iOS) || os(macOS)
                             await FollowNotifications.planAhead(store: store)
                             #endif
-                            await PodcastNotifications.checkNow(store: store)
-                            await ShelfNotifications.checkNow()
                         }
                     }
                 }
@@ -268,7 +207,6 @@ import TVCore
                         #if os(iOS) || os(macOS)
                         // The permission asked for on following a series may have been answered since.
                         Task { await FollowNotifications.planAhead(store: store) }
-                        WidgetPublisher.shared.flush()
                         #endif
                         #if os(iOS) || os(tvOS)
                         PlaybackHistoryLifecycle.enterBackground(history: store.playbackHistory)
@@ -280,7 +218,6 @@ import TVCore
                         BackupCenter.shared.backUpIfDue(store)
                     }
                     if phase == .active {
-                        Task { await ErrorReports.shared.sendIfDue() }
                         // Another viewer may have taken over the Apple TV: ask iCloud for what changed (#584).
                         store.cloudSync?.refresh()
                         // The device's language is changed in System Settings, with the app away, and the notification
@@ -307,8 +244,6 @@ import TVCore
                     // Ask for the follow-update check's next background look as the app leaves.
                     if phase == .background { FollowNotifications.scheduleBackgroundTask() }
                     #endif
-                    // Apple TV and Mac sessions run for days; look again when the app comes back.
-                    if phase == .active { Task { await updates.check(); await announcements.check(); await festivals.check() } }
                 }
                 #if os(tvOS)
                 .preferredColorScheme(.dark)
