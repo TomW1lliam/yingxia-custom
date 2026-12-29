@@ -759,9 +759,9 @@ enum HomeSection: String, CaseIterable, Identifiable {
     case upNext, continueWatching, pinnedSources, recommendations, favorites, mangaFavorites, novelFavorites, liveTV
     var id: String { rawValue }
     /// The sections Watch Now has.
-    static var available: [HomeSection] { allCases }
+    static var available: [HomeSection] { allCases.filter { $0 != .mangaFavorites && $0 != .novelFavorites } }
     /// The sections that are rows, in their default order: Up Next is the page's top, not a row.
-    static var rowIDs: [String] { allCases.filter { $0 != .upNext }.map(\.rawValue) }
+    static var rowIDs: [String] { available.filter { $0 != .upNext }.map(\.rawValue) }
     var title: String {
         switch self {
         case .upNext: L10n.text("Up Next")
