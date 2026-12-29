@@ -2,7 +2,7 @@ name: Build unsigned iPad custom app
 
 on:
   push:
-    branches: [custom-ios, review/ipad-comment-avatars, review/ipad-grouped-navigation]
+    branches: [custom-ios, review/ipad-comment-avatars, review/ipad-grouped-navigation, review/ipad-nested-cloud-shares]
     paths:
       - '.github/workflows/custom-ipad.yml'
       - 'Scripts/**'
@@ -57,7 +57,7 @@ jobs:
           for script in Scripts/build-custom-ipad.sh Scripts/build-custom-ipad-onnx.sh Scripts/build-apple-aether.sh Scripts/check-aether-frameworks.sh Scripts/build-apple-ffmpeg.sh Scripts/build-apple-libass.sh; do bash -n "$script"; done
   build:
     needs: preflight
-    if: github.ref_name == 'custom-ios' || github.ref_name == 'review/ipad-comment-avatars' || github.ref_name == 'review/ipad-grouped-navigation'
+    if: github.ref_name == 'custom-ios' || github.ref_name == 'review/ipad-comment-avatars' || github.ref_name == 'review/ipad-grouped-navigation' || github.ref_name == 'review/ipad-nested-cloud-shares'
     runs-on: xcode-27
     timeout-minutes: 350
     env:
