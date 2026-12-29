@@ -12,7 +12,7 @@ enum BackupNote {
         Calendar.current.isDateInToday(date) ? date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: L10n.locale)) : date.formatted(.dateTime.month(.abbreviated).day().locale(L10n.locale))
     }
     static var contents: String {
-        L10n.text("A backup holds your subscriptions and source lists, favorites, Continue Watching, followed shows, bookshelf and comics with where you stopped reading, profiles and source choices. Never accounts, passwords or cookies: sign in again after restoring.")
+        L10n.text("A backup holds video subscriptions, favorites, Continue Watching, followed shows, local viewing profiles and source choices. Never accounts, passwords or cookies: sign in again after restoring.")
     }
     static var webDAV: String {
         L10n.text("Backups go to the Yingxia folder on the server, which keeps the newest 10. Automatic backup makes one a day when you open or leave the app.")
@@ -25,8 +25,8 @@ enum BackupNote {
             ("heart.fill", L10n.text("Favorites"), summary.favorites),
             ("clock.fill", L10n.text("Continue Watching"), summary.history),
             ("bell.fill", L10n.text("Followed"), summary.followed),
-            ("books.vertical.fill", L10n.text("Bookshelf"), summary.books),
-            ("book.pages.fill", L10n.text("Comics"), summary.comics),
+
+
             ("puzzlepiece.extension.fill", L10n.text("Sources"), summary.sources),
             ("externaldrive.fill", L10n.text("Cloud Files Servers"), summary.servers),
         ].filter { $0.2 > 0 }
@@ -554,15 +554,12 @@ struct RestoreBackupView: View {
     private func load() async {
         guard case .remote(let backup) = source else { return }
         error = nil
-        do { document = try await BackupCenter.shared.download(backup) } catch { self.error = error.localizedDescription }
+        do { document = try await BackupCenter.shared.download(backup).customVideoBackup() } catch { self.error = error.localizedDescription }
     }
 
     static func describe(_ report: BackupReport) -> String {
         var text = L10n.text("Restored %1$lld subscriptions, %2$lld favorites, %3$lld Continue Watching items and %4$lld sources.",
                              report.subscriptions, report.favorites, report.history, report.sources)
-        if report.books + report.comics > 0 {
-            text += " " + L10n.text("Bookshelf: %1$lld, comics: %2$lld, with where you stopped reading.", report.books, report.comics)
-        }
         if report.servers > 0 { text += " " + L10n.text("Enter the passwords of the %lld Cloud Files servers added.", report.servers) }
         if let signIns = report.signIns { text += " " + L10n.text("Added %lld sign-ins.", signIns) }
         if !report.failed.isEmpty { text += "\n" + L10n.text("Couldn't restore: %@", report.failed.joined(separator: ", ")) }
@@ -584,11 +581,11 @@ extension BackupPart {
         case .followed: L10n.text("Followed")
         case .sourceSettings: L10n.text("Video Source Settings")
         case .settings: L10n.text("Settings")
-        case .books: L10n.text("Bookshelf")
-        case .comics: L10n.text("Comics")
-        case .musicSources: L10n.text("Music Sources")
-        case .bookSources: L10n.text("Book Sources")
-        case .comicSources: L10n.text("Comic Sources")
+        case .books: L10n.text("Unavailable")
+        case .comics: L10n.text("Unavailable")
+        case .musicSources: L10n.text("Unavailable")
+        case .bookSources: L10n.text("Unavailable")
+        case .comicSources: L10n.text("Unavailable")
         case .liveSources: L10n.text("Live Plugins")
         case .subtitleSources: L10n.text("Subtitle Sources")
         case .danmakuServers: L10n.text("Danmaku Servers")
@@ -980,7 +977,7 @@ struct BackupSendView: View {
 
     /// The parts with something in them; Profiles only when there is more than the main one.
     static func visibleParts(_ document: BackupDocument) -> [BackupPart] {
-        BackupPart.allCases.filter { document.count($0) > ($0 == .profiles ? 1 : 0) }
+        BackupPart.allCases.filter { document.includes($0) && document.count($0) > ($0 == .profiles ? 1 : 0) }
     }
 
     private var signInsToSend: [TransferSignIn] {
@@ -1010,11 +1007,11 @@ struct BackupSendView: View {
         case .followed: "bell.fill"
         case .sourceSettings: "slider.horizontal.3"
         case .settings: "gearshape"
-        case .books: "books.vertical.fill"
-        case .comics: "book.pages.fill"
-        case .musicSources: "music.note"
-        case .bookSources: "text.book.closed.fill"
-        case .comicSources: "book.closed.fill"
+        case .books: "minus.circle"
+        case .comics: "minus.circle"
+        case .musicSources: "minus.circle"
+        case .bookSources: "minus.circle"
+        case .comicSources: "minus.circle"
         case .liveSources: "dot.radiowaves.left.and.right"
         case .subtitleSources: "captions.bubble.fill"
         case .danmakuServers: "text.bubble.fill"
