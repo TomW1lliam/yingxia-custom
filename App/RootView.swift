@@ -131,16 +131,13 @@ struct RootView: View {
     #endif
     #if os(iOS)
     @AppStorage(PhoneTabs.storageKey) private var storedTabs = ""
+    @AppStorage(PhoneTabs.ipadMoreOrderKey) private var storedIPadMoreOrder = ""
     /// The icon the viewer picked for each section in Edit Tab Bar › Icons (#5525); empty when none.
     @AppStorage(TabIconChoices.key) private var storedTabIcons = ""
     /// The destination picked for a long press on each tab in Edit Tab Bar › Long Press (#9361); empty when none.
     @AppStorage(TabLongPressActions.key) private var storedTabActions = ""
     /// iPad: the viewer last left the tabs as the top bar, not the sidebar, so launch that way (#4117).
     @AppStorage(PhoneTabs.ipadTopBarKey) private var startsInTopBar = false
-    /// iPad: what the viewer changed in the top bar with iPadOS's own customization (`IPadTopBar`, #4116).
-    @AppStorage(IPadTopBar.storageKey) private var storedTopBar = ""
-    /// The window's width, for how many tabs the iPad's top bar has room for.
-    @State private var tabsWidth: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
     /// The size classes the tab set is built for, a moment behind the window's: see `followsSizeClasses`.
     @State private var tabSizeClasses: TabSizeClasses?
@@ -177,17 +174,18 @@ struct RootView: View {
     #endif
     private var tabs: [AppSection] {
         #if os(iOS)
-        if phoneTabs { return phoneArrangement.bar + [.more] }
-        #endif
-        #if os(tvOS)
+        return phoneArrangement.bar + [.more]
+        #elseif os(tvOS)
         if !tvMore.isEmpty { return Array(sections.prefix(Self.topBarSlots - 1)) + [.more] }
-        #endif
         return sections
+        #else
+        return sections
+        #endif
     }
     private var sections: [AppSection] {
         #if os(iOS)
-        // The iPad's sidebar, in the order set in Settings > Edit Tab Bar (#427).
-        return PhoneTabs.sidebar(stored: storedTabs, hiding: store.hiddenSections)
+        // Both iPad placements use the same grouped navigation as the phone.
+        return phoneArrangement.bar + [.more]
         #else
         #if os(tvOS)
         // In the order set in Settings › Sidebar, without the sections switched off there (#5975).
@@ -384,7 +382,10 @@ struct RootView: View {
     private var inMore: [AppSection] { phoneArrangement.more }
     /// The bar and More as arranged in the tab bar editor, with the Holidays tab in the bar while a holiday lasts.
     private var phoneArrangement: PhoneTabs {
-        PhoneTabs(stored: storedTabs).arranged(slots: barSlots, hiding: store.hiddenSections)
+        if PhoneTabs.usesGroupedIPad {
+            return PhoneTabs.groupedIPad(moreOrder: storedIPadMoreOrder, hiding: store.hiddenSections)
+        }
+        return PhoneTabs(stored: storedTabs).arranged(slots: barSlots, hiding: store.hiddenSections)
     }
     private var barSlots: Int { PhoneTabs.slots(horizontal: tabSizes.horizontal, vertical: tabSizes.vertical) }
     private var tabSizes: TabSizeClasses { tabSizeClasses ?? TabSizeClasses(horizontal: sizeClass, vertical: verticalSizeClass) }
@@ -443,7 +444,6 @@ struct RootView: View {
             #if os(iOS)
             .minimizesTabBarOnScroll(collapsesTabBar)
             .background { if FloatingTabBar.inUse { FloatingTabBar(section: store.section, accent: ColorThemes.shared.current.palette) } }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tabsWidth = $0 }
             .background {
                 if #available(iOS 26, *), collapsesTabBar, phoneTabs {
                     // A scroll back up brings a minimized bar back (#3923).
@@ -469,7 +469,7 @@ struct RootView: View {
                 // orientation there until a relaunch, with or without a player open. Ask it to re-evaluate (#3094).
                 if now.horizontal == .regular && now.vertical == .regular && previous != now { PlayerOrientation.refresh() }
             }
-            .environment(\.sectionsInMore, phoneTabs ? inMore : [])
+            .environment(\.sectionsInMore, inMore)
             .musicAccessory(enabled: ListeningStrip.shown(store) != nil && !store.music.stripGivesWay && phoneTabs)
             // Opened from the mini player; swiping down closes it, as in Music.
             .environment(\.coverZoomSpace, covers)
@@ -478,12 +478,13 @@ struct RootView: View {
             .onChange(of: store.section, initial: true) { previous, section in
                 // Any other tab or section: More's Back has no other tab to return to.
                 if section != .more { moreReturnsTo = nil }
-                guard phoneTabs, section != .incognito, inMore.contains(section) else { return }
+                guard section != .incognito, inMore.contains(section) else { return }
                 if previous == .more {
                     // From a page of More's own (Search Sources on a Discover detail, say), the section
                     // joins the stack it came from, so Back returns to that page, not the More list.
                     moreSection = section
                     moreStack.path.append(section)
+                    store.section = .more
                 } else {
                     // A search from a tab's page: opening it in More makes the section `.more`, which clears
                     // `sectionBeforeSearch`, so the tab it came from is kept here for Back (#6852).
@@ -492,13 +493,10 @@ struct RootView: View {
                     if let origin, origin != .more, tabs.contains(origin) { moreReturnsTo = origin }
                 }
             }
-            // Closing iPhone Duo narrows the side bar back to four: a section that just left it opens inside More.
-            .onChange(of: barSlots) { _, _ in
-                if phoneTabs && inMore.contains(store.section) { openInMore(store.section) }
-            }
-            .onChange(of: phoneTabs) { _, phone in
-                if !phone && store.section == .more { store.section = moreStack.path.isEmpty ? .settings : moreSection }
-                else if phone && inMore.contains(store.section) { openInMore(store.section) }
+            // Changing widths never replaces iPad's More stack or exposes its sections as separate tabs.
+            // On a phone whose slots change, a destination that moved into More is still reachable.
+            .onChange(of: inMore) { _, _ in
+                if inMore.contains(store.section) { openInMore(store.section) }
             }
             #endif
     }
@@ -559,14 +557,14 @@ struct RootView: View {
             // nothing (#1012, #1115). iOS 26 and 27 didn't.
             Tab(value: item) { tabPage(item).id(item).tint(Brand.accent) } label: { tabLabel(item) }
                 .badge(tabBadge(item))
-                // The iPad's top bar shows the first sections it has room for; the rest stay in the sidebar,
-                // which lists every section, and the viewer can drag them into the bar (#4116). Edit Tab Bar in
-                // Settings sets the sidebar's order.
-                .customizationID(item.rawValue)
+                // The grouped iPad navigation has a new customization identity, so previously hidden
+                // top-bar tabs cannot hide More. Both placements have the same set.
+                .customizationID(PhoneTabs.usesGroupedIPad ? "custom-ipad-grouped-v1." + item.rawValue : item.rawValue)
                 // The section on screen too: with it hidden there, the bar showed the sidebar's section, named after the
                 // app, in its place (#8456).
                 .defaultVisibility(topBar.contains(item) || item == store.section ? .automatic : .hidden, for: .tabBar)
                 .customizationBehavior(.disabled, for: .sidebar)
+                .customizationBehavior(.disabled, for: .tabBar)
         }
     }
     #else
@@ -595,7 +593,7 @@ struct RootView: View {
     @ViewBuilder private var tabView: some View {
         if #available(iOS 18, tvOS 26, *) {
             #if os(iOS)
-            let topBar = phoneTabs ? tabs : self.topBar
+            let topBar = tabs
             #endif
             TabView(selection: tabSelection) {
                 #if os(iOS)
@@ -616,7 +614,7 @@ struct RootView: View {
             // kept outside the tab view. Phones only: an iPad's tabs also change with every resize between its sidebar
             // and the phone's bar.
             .id(UIDevice.current.userInterfaceIdiom == .phone ? tabs : [])
-            .tabViewCustomization(topBarCustomization)
+            // Ignore the legacy iPad top-bar customization, which could hide More.
             .modifier(TabBarTint())
             // iPadOS opened with the sidebar every time, whichever the viewer had switched to (#4117). SwiftUI can't read
             // the choice, the tab bar controller under it can: record it whenever the app leaves the foreground and
@@ -685,7 +683,7 @@ struct RootView: View {
     /// The sections the More tab shows, whose pages the assistant opens on its stack.
     private var inMoreTab: [AppSection] {
         #if os(iOS)
-        phoneTabs ? inMore : []
+        inMore
         #elseif os(tvOS)
         tvMore
         #else
@@ -708,7 +706,7 @@ struct RootView: View {
         #if os(tvOS)
         guard tvMore.contains(section) else { return }
         #elseif os(iOS)
-        guard phoneTabs, inMore.contains(section) else { return }
+        guard inMore.contains(section) else { return }
         #endif
         if moreSection == section, !moreStack.path.isEmpty {
             store.section = .more
@@ -800,23 +798,9 @@ struct RootView: View {
         return showsUpdateBadge(item) && !updates.available.isEmpty ? Text(L10n.text("New")) : nil
     }
 
-    /// iPad, full width: the sections the top bar shows until the viewer changes it, the first of the sidebar's order
-    /// that fit. With every section it scrolled sideways (#4116).
-    private var topBar: [AppSection] { Array(sections.prefix(IPadTopBar.slots(sections, width: tabsWidth))) }
-
-    /// iPadOS's own changes to the top bar, kept across launches for the order they were made to: once Edit Tab Bar changes
-    /// the order, they go and the bar starts again from its first sections. A section shown or hidden keeps them.
-    @available(iOS 18, *)
-    private var topBarCustomization: Binding<TabViewCustomization>? {
-        guard !phoneTabs else { return nil }
-        let order = PhoneTabs.sidebar(stored: storedTabs).map(\.rawValue)
-        return Binding(get: { IPadTopBar.customization(storedTopBar, order: order) },
-                       set: { storedTopBar = IPadTopBar.stored($0, order: order) })
-    }
-
     /// Software Update lives in Settings, so More carries the badge only while Settings is inside it.
     private func showsUpdateBadge(_ item: AppSection) -> Bool {
-        item == .more ? phoneTabs && inMore.contains(.settings) : item.showsUpdateBadge
+        item == .more ? inMore.contains(.settings) : item.showsUpdateBadge
     }
     #endif
     #endif
