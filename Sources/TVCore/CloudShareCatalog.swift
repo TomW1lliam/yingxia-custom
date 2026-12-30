@@ -1,5 +1,81 @@
 import Foundation
 
+/// The category identifier supplied by a source separately from its public video ID.
+public struct CatalogFolderTarget: Hashable, Codable, Sendable {
+    public let id: String
+    public let filters: [String: String]
+    public init?(id: String?, filters: [String: String] = [:]) {
+        guard let id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        self.id = id
+        self.filters = filters
+    }
+}
+
+/// A provider directory as returned by the source (which may use an opaque, signed ID).
+/// Only an exact provider label, optionally followed by a count, is considered a provider.
+public struct CloudShareFolderLabel: Hashable, Sendable {
+    public let name: String
+    public let provider: CloudShareProvider?
+    public let count: Int?
+
+    public init(_ title: String) {
+        let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var name = text
+        var count: Int? = nil
+        if let suffix = text.range(of: #"\s*[（(]\s*[0-9]+\s*(?:个资源)?\s*[）)]$"#, options: .regularExpression) {
+            let number = text[suffix].filter(\.isNumber)
+            count = Int(number)
+            name = String(text[..<suffix.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        self.name = name
+        self.count = count
+        switch name.lowercased() {
+        case "夸克", "夸克网盘", "quark", "quark drive": provider = .quark
+        case "uc", "uc网盘", "uc云盘", "uc drive": provider = .uc
+        case "阿里", "阿里云", "阿里云盘", "aliyun", "alipan": provider = .aliyun
+        case "百度", "百度网盘", "baidu": provider = .baidu
+        case "115", "115网盘", "115云盘", "115 drive": provider = .pan115
+        case "123", "123盘", "123云盘", "123网盘", "123pan": provider = .pan123
+        case "迅雷", "迅雷云盘", "迅雷网盘", "xunlei": provider = .xunlei
+        case "天翼", "天翼云盘", "天翼网盘", "tianyi", "189": provider = .tianyi
+        default: provider = nil
+        }
+    }
+
+    /// These are the source's actual provider folders, not invented direct links. Unknown labelled
+    /// folders remain alongside recognized ones, so an unsupported provider is not discarded.
+    public static func isProviderList(_ entries: [Video]) -> Bool {
+        !entries.isEmpty && entries.allSatisfy { $0.isFolder && $0.action == nil } &&
+        entries.contains { Self($0.name).provider != nil }
+    }
+}
+
+/// A category response can be empty for a folder whose children instead come from the detail endpoint.
+/// Exclude an echoed parent with neither new route metadata nor playback; never recurse on the same ID.
+public enum CatalogFolderResolution {
+    public static func page(
+        _ folder: Video, page: Int = 1, permitsDetailFallback: Bool = true,
+        list: @Sendable (String, Int, [String: String]) async throws -> CatalogPage,
+        details: @Sendable (String) async throws -> [Video]
+    ) async throws -> CatalogPage {
+        let target = folder.folderTarget
+        let listing = try await list(target?.id ?? folder.id, page, target?.filters ?? [:])
+        guard permitsDetailFallback, page == 1, listing.videos.isEmpty else { return listing }
+        try Task.checkCancellation()
+        let entries = try await details(folder.id)
+        let resolved = children(entries, of: folder)
+        return resolved.isEmpty ? listing : CatalogPage(videos: resolved)
+    }
+
+    public static func children(_ entries: [Video], of parent: Video) -> [Video] {
+        entries.filter {
+            $0.id != parent.id || !$0.episodes.isEmpty ||
+            ($0.folderTarget != nil && $0.folderTarget != parent.folderTarget &&
+             $0.folderTarget?.id != (parent.folderTarget?.id ?? parent.id))
+        }
+    }
+}
+
 /// Group explicitly identified shares without inventing plugin identifiers or URLs.
 public struct CloudShareCatalogResult: Sendable {
     public let groups: [CloudShareGroup]

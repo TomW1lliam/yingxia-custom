@@ -206,14 +206,16 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
     public let durationMinutes: Int?
     /// Source-reported resource update text, not a derived release date.
     public let updatedAt: String?
+    /// CatPaw and similar catalogs may give a nested category route, separate from vod_id.
+    public let folderTarget: CatalogFolderTarget?
     public init(id: String, name: String, poster: URL? = nil, posterHeaders: [String: String] = [:], year: String? = nil,
                 remarks: String = "", synopsis: String = "", episodes: [Episode] = [], category: String? = nil, action: String? = nil,
                 credits: [VideoCredit]? = nil, doubanID: String? = nil, tagIDs: [String: String]? = nil,
-                durationMinutes: Int? = nil, updatedAt: String? = nil) {
+                durationMinutes: Int? = nil, updatedAt: String? = nil, folderTarget: CatalogFolderTarget? = nil) {
         self.id = id; self.name = name; self.poster = poster; self.posterHeaders = posterHeaders
         self.year = year; self.remarks = remarks; self.synopsis = synopsis; self.episodes = episodes; self.category = category
         self.action = action; self.credits = credits; self.doubanID = doubanID; self.tagIDs = tagIDs
-        self.durationMinutes = durationMinutes; self.updatedAt = updatedAt
+        self.durationMinutes = durationMinutes; self.updatedAt = updatedAt; self.folderTarget = folderTarget
     }
     /// `vod_duration` as minutes: a bare number is minutes, `1:42:10` and `42:10` are clock time, and
     /// `102分钟` / `1小时42分` say it in words. Anything else, and nothing, is nil.
@@ -280,7 +282,7 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
         guard self.poster == nil, let poster else { return self }
         return Video(id: id, name: name, poster: poster, posterHeaders: headers ?? [:], year: year,
                      remarks: remarks, synopsis: synopsis, episodes: episodes, category: category, action: action,
-                     credits: credits, doubanID: doubanID, tagIDs: tagIDs, durationMinutes: durationMinutes, updatedAt: updatedAt)
+                     credits: credits, doubanID: doubanID, tagIDs: tagIDs, durationMinutes: durationMinutes, updatedAt: updatedAt, folderTarget: folderTarget)
     }
     /// This video under the ID its page was opened with. A plugin that lists a title as folders (a drive aggregator's
     /// movie, its drives, its shares) answers a share's details with the movie's own `vod_id`, and asking for that ID
@@ -290,7 +292,7 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
         guard openedID != id, !openedID.isEmpty else { return self }
         return Video(id: openedID, name: name, poster: poster, posterHeaders: posterHeaders, year: year, remarks: remarks,
                      synopsis: synopsis, episodes: episodes, category: category, action: action, credits: credits,
-                     doubanID: doubanID, tagIDs: tagIDs, durationMinutes: durationMinutes, updatedAt: updatedAt)
+                     doubanID: doubanID, tagIDs: tagIDs, durationMinutes: durationMinutes, updatedAt: updatedAt, folderTarget: folderTarget)
     }
     public init?(json: [String: JSONValue], origin: URL) {
         guard let id = json["vod_id"]?.string, !id.isEmpty else { return nil }
@@ -303,7 +305,12 @@ public struct Video: Identifiable, Hashable, Sendable, Codable {
         var labels = ["type_name", "vod_class", "vod_tag"].compactMap { json[$0]?.string.map(HTMLText.name) }.filter { !$0.isEmpty }
         // CatPaw's sub-list (`cate: {}`): a list inside a category, such as a Douban chart, opened as TVBox opens a
         // `vod_tag: "folder"` (#3739).
-        if json["cate"]?.object != nil, !labels.contains("folder") { labels.append("folder") }
+        let cate = json["cate"]?.object
+        if cate != nil, !labels.contains("folder") { labels.append("folder") }
+        let nestedID = cate?["id"]?.string ?? cate?["type_id"]?.string ?? cate?["tid"]?.string ?? cate?["cate_id"]?.string
+        let nestedFilters = cate?["filters"]?.object ?? cate?["extend"]?.object ?? cate?["filter"]?.object ?? [:]
+        folderTarget = CatalogFolderTarget(id: nestedID ?? (nestedFilters.isEmpty ? nil : id),
+                                           filters: nestedFilters.compactMapValues(\.string))
         category = labels.isEmpty ? nil : labels.joined(separator: ",")
         action = json["action"]?.string.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         let credited = VideoCredit.parse(json["vod_director"]?.string ?? "", role: .director) + VideoCredit.parse(json["vod_actor"]?.string ?? "", role: .actor)
@@ -775,6 +782,17 @@ public struct CatalogClient: Sendable {
         // Search never shows category/filter catalogs, including filters encoded as another JSON string.
         if !query.isEmpty { json["class"] = nil; json["filters"] = nil }
         return CatalogPage(json: json, origin: origin)
+    }
+
+    /// Open a folder using the source's explicit nested category route. Some plugins instead return
+    /// child folders or a playable detail when asked for the original video ID.
+    /// An empty category is the only fallback trigger; network/sign-in errors are not swallowed.
+    public func folderPage(_ folder: Video, page: Int = 1) async throws -> CatalogPage {
+        try await CatalogFolderResolution.page(folder, page: page, permitsDetailFallback: !site.isCloudFiles,
+            list: { category, index, filters in
+                try await self.list(category: category, query: "", page: index, filters: filters)
+            },
+            details: { try await self.detailEntries($0) })
     }
 
     /// A category's filter choices as the source reads them, leaving out empty ("全部") values: as other TVBox clients

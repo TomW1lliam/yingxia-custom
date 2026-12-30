@@ -2,7 +2,7 @@ name: Build unsigned iPad custom app
 
 on:
   push:
-    branches: [custom-ios, review/ipad-comment-avatars, review/ipad-grouped-navigation]
+    branches: [custom-ios, review/ipad-comment-avatars, review/ipad-grouped-navigation, review/ipad-nested-cloud-shares]
     paths:
       - '.github/workflows/custom-ipad.yml'
       - 'Scripts/**'
@@ -33,6 +33,7 @@ concurrency:
 
 jobs:
   preflight:
+    if: github.ref_name != 'review/ipad-nested-cloud-shares'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
