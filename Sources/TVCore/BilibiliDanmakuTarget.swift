@@ -1,10 +1,6 @@
 import Foundation
 
-/// The Bilibili video a comment written in the player also goes to, when the danmaku on screen are Bilibili's: they are
-/// posted with the signed-in Bilibili account, under its name, as its web player posts them.
-///
-/// The other services have no such way: iQIYI, Tencent Video and Mango TV are read without an account, and Dandanplay
-/// keeps what an app sends in a store only that app reads.
+/// Identifies the Bilibili video for read-only danmaku lookup.
 public enum BilibiliDanmakuTarget: Sendable, Equatable {
     /// The part the Bilibili source plays.
     case part(aid: Int, cid: Int)
@@ -17,30 +13,12 @@ public enum BilibiliDanmakuTarget: Sendable, Equatable {
         self = .page(page, offset: offset)
     }
 
-    /// Send to Bilibili too, on by default; the writing bar shows it with the account's name.
+    /// Kept for existing settings compatibility; external publishing is disabled in the custom build.
     public static let enabledKey = "danmakuSendBilibili"
-    /// Who the comments are posted as; nil when signed out, "" when the name isn't known.
-    public static var sender: String? {
-        #if DEBUG
-        // `-qaBilibiliSender <name>`: the writing bar as signed in, with no account to post with.
-        if let name = UserDefaults.standard.string(forKey: "qaBilibiliSender") { return name }
-        #endif
-        let account = BilibiliAccount.load()
-        return account.signedIn && BilibiliAPI.csrf(account.cookie) != nil ? account.name : nil
-    }
+    public static var sender: String? { nil }
 
-    /// `seconds` is where the player is; the feed's own time differs when the viewer moved its comments.
     public func send(_ text: String, at seconds: Double, color: UInt32) async throws {
-        guard let ids = try await video() else { throw TVError.unsupported(L10n.text("Bilibili refused the request. Try again later.")) }
-        try await BilibiliAPI.post("https://api.bilibili.com/x/v2/dm/post", fields(text, at: seconds, color: color, aid: ids.aid, cid: ids.cid), signed: true)
-    }
-
-    func fields(_ text: String, at seconds: Double, color: UInt32, aid: Int, cid: Int, now: Date = Date()) -> [String: String] {
-        var time = seconds.isFinite ? seconds : 0
-        if case .page(_, let offset) = self { time -= offset }
-        return ["type": "1", "oid": String(cid), "avid": String(aid), "msg": text, "progress": String(Int(max(0, time) * 1000)),
-                "color": String(color), "fontsize": "25", "pool": "0", "mode": "1", "plat": "1",
-                "rnd": String(Int(now.timeIntervalSince1970 * 1_000_000))]
+        throw TVError.unsupported("External danmaku publishing is disabled.")
     }
 
     /// The same part its comments are read from (`PlatformDanmaku`): the episode, or a video's first part.
