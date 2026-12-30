@@ -15,6 +15,8 @@ export TVBOX_APPLE_PLATFORM=ios
 APP_ID="${CUSTOM_APP_ID:-com.tomw1lliam.yingxiacustom}"
 OUT="$PWD/build/custom-ipad"
 DERIVED="$OUT/DerivedData"
+BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-Release}"
+case "$BUILD_CONFIGURATION" in Debug|Release) ;; *) echo "Invalid BUILD_CONFIGURATION: $BUILD_CONFIGURATION" >&2; exit 2 ;; esac
 
 if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
   echo "This custom iPad build requires an Apple-silicon macOS runner." >&2
@@ -57,12 +59,12 @@ fi
 case "$PHASE" in dependencies|native|aether) exit 0 ;; esac
 run xcodegen generate
 run Scripts/xcodebuild-cached.sh -project TVBox.xcodeproj -scheme TVBox-iOS \
-  -configuration Debug -destination 'generic/platform=iOS' \
+  -configuration "$BUILD_CONFIGURATION" -destination 'generic/platform=iOS' \
   -derivedDataPath "$DERIVED" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
   "YINGXIA_APP_ID=$APP_ID" "AETHER=$AETHER" build
 
-APP="$DERIVED/Build/Products/Debug-iphoneos/TVBox-iOS.app"
+APP="$DERIVED/Build/Products/${BUILD_CONFIGURATION}-iphoneos/TVBox-iOS.app"
 test -d "$APP"
 test -s "$APP/JavaHost/host.jar"
 test -s "$APP/lib/lib/modules"
