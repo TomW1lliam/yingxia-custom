@@ -47,10 +47,10 @@ struct SearchHistoryTags: View {
 /// A width-aware flow layout: wraps rather than horizontally scrolling on iPad.
 /// Layout uses the same measurement for sizing and placement, including long terms,
 /// Dynamic Type, narrow split-screen columns and empty history.
-private struct SearchTagFlow: Layout {
+private struct SearchTagFlow: SwiftUI.Layout {
     let spacing: CGFloat
 
-    private func arrange(width: CGFloat, subviews: Subviews)
+    private func arrange(width: CGFloat, subviews: SwiftUI.LayoutSubviews)
         -> (size: CGSize, items: [(point: CGPoint, size: CGSize)]) {
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, used: CGFloat = 0
         var items: [(point: CGPoint, size: CGSize)] = []
@@ -75,12 +75,12 @@ private struct SearchTagFlow: Layout {
         return (CGSize(width: used, height: y + rowHeight), items)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: SwiftUI.LayoutSubviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity
         return arrange(width: width, subviews: subviews).size
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: SwiftUI.LayoutSubviews, cache: inout ()) {
         let result = arrange(width: bounds.width, subviews: subviews)
         for (subview, item) in zip(subviews, result.items) {
             subview.place(at: CGPoint(x: bounds.minX + item.point.x, y: bounds.minY + item.point.y),
