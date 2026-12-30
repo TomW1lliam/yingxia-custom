@@ -814,8 +814,10 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         // A saved launch page beats Watch Now; QA's forced section still overrides it later.
         launchSection = Self.savedLaunchSection(library.defaults.string(forKey: "launchSection"))
         launchesOnLastPage = LastOpenedPage.isChosen(library.defaults)
-        openedOnLastPage = LastOpenedPage.page(in: library.defaults).flatMap(AppSection.init(rawValue:))
-        lastOpenablePage = openedOnLastPage
+        // Do not read an @Observable property before all of Store's stored properties are initialized.
+        let restoredLastPage = LastOpenedPage.page(in: library.defaults).flatMap(AppSection.init(rawValue:))
+        openedOnLastPage = restoredLastPage
+        lastOpenablePage = restoredLastPage
         launchRecommendationSourceID = library.defaults.string(forKey: RecommendationSource.launchKey)
         sourceCheck = SourceCheck(defaults: library.defaults)
         pinnedSources = PinnedSources(defaults: library.playback)

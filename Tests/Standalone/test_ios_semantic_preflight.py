@@ -30,6 +30,60 @@ class IOSSemanticPreflightTests(unittest.TestCase):
                               ", ".join("AudienceProfileView.Metrics." + name for name in sorted(calls)) + "] }\n")
             subprocess.run(["swiftc", "-swift-version", "6", "-typecheck", str(declaration), str(caller)], check=True)
 
+    def test_observable_store_initializes_saved_page_without_reading_self(self):
+        store = (ROOT / "App/Store.swift").read_text(encoding="utf-8")
+        initializer = store.split("    init(defaults: UserDefaults = .standard) {", 1)[1]
+        # Use the real initialization statements, not a separately implemented approximation.
+        start = initializer.index("        launchesOnLastPage = LastOpenedPage.isChosen(library.defaults)")
+        end = initializer.index("        launchRecommendationSourceID =", start)
+        statements = initializer[start:end]
+        fixture = """
+import Foundation
+import Observation
+enum AppSection: String {
+    case home = "Watch Now"
+    case live = "Live TV"
+}
+@MainActor @Observable final class TestStore {
+    private(set) var launchesOnLastPage = false
+    private var openedOnLastPage: AppSection?
+    @ObservationIgnored private var lastOpenablePage: AppSection?
+    private var stillUninitialized: Int
+    init(defaults: UserDefaults) {
+        let library = (defaults: defaults, playback: defaults)
+""" + statements + """
+        stillUninitialized = 1
+    }
+    func check(_ expected: AppSection?, _ chosen: Bool) {
+        precondition(launchesOnLastPage == chosen)
+        precondition(openedOnLastPage == expected)
+        precondition(lastOpenablePage == expected)
+        precondition(stillUninitialized == 1)
+    }
+}
+let name = "yingxia.preflight." + UUID().uuidString
+let defaults = UserDefaults(suiteName: name)!
+defaults.set(LastOpenedPage.value, forKey: "launchSection")
+LastOpenedPage.remember(AppSection.live.rawValue, in: defaults)
+TestStore(defaults: defaults).check(.live, true)
+LastOpenedPage.remember(AppSection.home.rawValue, in: defaults)
+TestStore(defaults: defaults).check(.home, true)
+defaults.set("obsolete-page", forKey: "lastOpenedPage")
+TestStore(defaults: defaults).check(nil, true)
+defaults.set(AppSection.home.rawValue, forKey: "launchSection")
+TestStore(defaults: defaults).check(nil, false)
+defaults.removePersistentDomain(forName: name)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            directory = pathlib.Path(directory)
+            main = directory / "main.swift"
+            executable = directory / "store-init"
+            main.write_text(fixture, encoding="utf-8")
+            # -typecheck alone can miss definite-initialization errors raised during SIL generation.
+            subprocess.run(["swiftc", "-swift-version", "6", str(ROOT / "Sources/TVCore/LastOpenedPage.swift"),
+                            str(main), "-o", str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+
     def test_generated_spec_matches_real_project(self):
         with tempfile.TemporaryDirectory() as directory:
             output = pathlib.Path(directory) / "preflight.yml"
