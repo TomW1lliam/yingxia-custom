@@ -5506,3 +5506,6 @@
 "Last Read" = "마지막으로 읽은 날";
 "From Source" = "소스";
 "Removes this filter" = "이 필터를 해제합니다";
+"Last Opened Page" = "마지막으로 연 페이지";
+"Show in One Row" = "한 줄로 보기";
+"Show as Cards" = "카드로 보기";
