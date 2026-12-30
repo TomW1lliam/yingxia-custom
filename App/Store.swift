@@ -370,11 +370,14 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     /// Episodes this long or shorter (short dramas, clips) have the next one resolved while they play. A longer one's
     /// is resolved 30 seconds before its end for the queue, as before.
     static let nextAheadLength: Double = 10 * 60
+    // Legacy section IDs are retained for links and launch pages, but Watch shares one tab.
+    private(set) var watchPage: AppSection = .home
     var section: AppSection = .home {
         // Leaving Search spends its way back: opened again from the sidebar or its own tab, it has no page to
         // return to, and its back button clears the words instead of jumping to an old section (#5849).
         didSet {
             if oldValue == .search, section != .search { sectionBeforeSearch = nil }
+            if section == .home || section == .live { watchPage = section }
             if section != oldValue { ScreenTrail.section(section); previousSection = oldValue }
             noteOpenedPage(section)
         }

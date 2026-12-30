@@ -5,7 +5,12 @@ import TVCore
 /// Opened from the foot of Watch Now; Settings › Watch Now shows the same rows.
 struct WatchNowEditor: View {
     var body: some View {
-        SettingsPage(title: L10n.text("Edit Watch Now"), symbol: AppSection.home.icon, glassCards: true) {
+        #if os(iOS)
+        let title = PhoneTabs.usesGroupedIPad ? WatchNavigationLabels.editOnDemand : L10n.text("Edit Watch Now")
+        #else
+        let title = L10n.text("Edit Watch Now")
+        #endif
+        SettingsPage(title: title, symbol: AppSection.home.icon, glassCards: true) {
             WatchNowLayoutGroups()
         }
             .watchNowEditing()
@@ -40,7 +45,13 @@ struct WatchNowLayoutGroups: View {
         let site: (String) -> Site? = { id in
             sites[id] ?? WatchNowLayout.parseCustom(id).flatMap { sites[$0.sourceRow] }
         }
-        let rows = all.filter { HomeSection.rowIDs.contains($0) || site($0) != nil }
+        #if os(iOS)
+        let grouped = PhoneTabs.usesGroupedIPad
+        #else
+        let grouped = false
+        #endif
+        // The live shelf has its own subpage; keep its saved row order for other devices.
+        let rows = all.filter { !(grouped && $0 == HomeSection.liveTV.rawValue) && (HomeSection.rowIDs.contains($0) || site($0) != nil) }
         let unseen = all.filter { !rows.contains($0) }
         let save: ([String]) -> Void = { layout.reorder($0 + unseen) }
         SettingsGroup(footer: L10n.text("Up Next fills the top of Watch Now with what you were watching last.")) {

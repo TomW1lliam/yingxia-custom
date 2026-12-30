@@ -16,7 +16,56 @@ struct WatchNowFollowingLink: View {
 }
 #endif
 
+#if os(iOS)
+/// One primary Watch tab; these buttons select the original content pages without creating a nested tab bar.
+struct UnifiedWatchPage: View {
+    @Environment(Store.self) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 22) {
+                kind(.home, title: WatchNavigationLabels.onDemand)
+                kind(.live, title: L10n.text("Live TV"))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, sizeClass == .compact ? 16 : 24)
+            .background(.regularMaterial)
+            Divider()
+            Group {
+                if store.watchPage == .live { LiveView(embeddedInWatch: true) }
+                else { HomeView(embeddedInWatch: true) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .accessibilityIdentifier("watch.unified")
+    }
+
+    private func kind(_ section: AppSection, title: String) -> some View {
+        let selected = store.watchPage == section
+        return Button {
+            if store.section != section { store.section = section }
+        } label: {
+            VStack(spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(selected ? Brand.accent : Color.secondary)
+                    .frame(minHeight: 36)
+                Capsule().fill(selected ? Brand.accent : Color.clear)
+                    .frame(height: 3)
+            }
+            .frame(minWidth: 64, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityIdentifier(section == .home ? "watch.onDemand" : "watch.live")
+    }
+}
+#endif
+
 struct HomeView: View {
+    var embeddedInWatch = false
     @Environment(Store.self) private var store
     private var openSection = SectionOpener()
     #if os(iOS)
@@ -44,7 +93,7 @@ struct HomeView: View {
         #elseif os(iOS)
         // iPhone (and an iPad's narrow window) lays Watch Now out as Discover; a full iPad keeps its grid for now.
         if let config = store.subscription, settled, sizeClass == .compact {
-            WatchNowPhonePage(config: config, sections: shownSections)
+            WatchNowPhonePage(config: config, sections: shownSections, embeddedInWatch: embeddedInWatch)
                 .historyDetailsDestination()
                 .overlay { if shownSections.isEmpty && noAddedRows { allHidden } }
                 // A liked song in Favorites plays from here (#1596): before iOS 26.1 there is no tab bar accessory, so
@@ -70,7 +119,8 @@ struct HomeView: View {
         // The comics and novels rows go with their own sections, which are away while nothing is subscribed there.
         let away = Set(store.hiddenSections)
         return Set(HomeSection.allCases.filter {
-            layout.shows($0.rawValue) && !($0 == .mangaFavorites && away.contains(.manga)) && !($0 == .novelFavorites && away.contains(.novels))
+            layout.shows($0.rawValue) && !(embeddedInWatch && $0 == .liveTV)
+                && !($0 == .mangaFavorites && away.contains(.manga)) && !($0 == .novelFavorites && away.contains(.novels))
         })
     }
     private var noAddedRows: Bool {
@@ -83,7 +133,7 @@ struct HomeView: View {
     private var showsFavorites: Bool { store.watchNowLayout.shows(HomeSection.favorites.rawValue) }
     private var showsMangaFavorites: Bool { shownSections.contains(.mangaFavorites) }
     private var showsNovelFavorites: Bool { shownSections.contains(.novelFavorites) }
-    private var showsLiveTV: Bool { store.watchNowLayout.shows(HomeSection.liveTV.rawValue) }
+    private var showsLiveTV: Bool { shownSections.contains(.liveTV) }
 
     private var classic: some View {
         // The column width, not the placeholders' own width. A row of fixed cards is wider than the
@@ -123,7 +173,7 @@ struct HomeView: View {
         .navigationTitle("")
         .bandlessToolbar()
         #else
-        .screenTitle(L10n.text("Watch Now"))
+        .screenTitle(embeddedInWatch ? "" : AppSection.home.title)
         #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -145,7 +195,7 @@ struct HomeView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 RouteLink { WatchNowEditor() } label: { MenuIcon.editWatchNow.foregroundStyle(.primary) }
-                    .accessibilityLabel(L10n.text("Edit Watch Now"))
+                    .accessibilityLabel(embeddedInWatch ? WatchNavigationLabels.editOnDemand : L10n.text("Edit Watch Now"))
                     .accessibilityIdentifier("home.editToolbar")
             }
         }
@@ -196,7 +246,7 @@ struct HomeView: View {
             if !store.continueWatching.isEmpty { continueWatching(store.continueWatching) }
         case .pinnedSources:
             if store.orderedSites(config).contains(where: { store.pinnedSources.contains($0, origin: config.origin) }) { pinnedSources(config) }
-        case .recommendations: RecommendationsView(config: config)
+        case .recommendations: RecommendationsView(config: config, groupedWatch: embeddedInWatch)
         case .favorites:
             if !store.homeFavorites.isEmpty { favorites }
         case .mangaFavorites:
@@ -368,7 +418,7 @@ struct HomeView: View {
 
     /// Every section switched off in Settings: say so, rather than leave a blank page.
     private var allHidden: some View {
-        EmptyResults(symbol: AppSection.home.icon, title: L10n.text("Watch Now"), message: L10n.text("Choose what Watch Now shows in Settings."),
+        EmptyResults(symbol: AppSection.home.icon, title: AppSection.home.title, message: L10n.text("Choose what Watch Now shows in Settings."),
                      action: L10n.text("Settings"), actionSymbol: AppSection.settings.icon) { store.section = .settings }
             .padding(.top, 20)
     }
@@ -798,7 +848,7 @@ enum HomeSection: String, CaseIterable, Identifiable {
 struct WatchNowSettingsView: View {
     @AppStorage(HistoryFileDetails.key) private var showsFileDetails = false
     var body: some View {
-        SettingsPage(title: L10n.text("Watch Now"), symbol: AppSection.home.icon, glassCards: true) {
+        SettingsPage(title: AppSection.home.title, symbol: AppSection.home.icon, glassCards: true) {
             // The rows in order, and the sources whose homes are rows of their own (#3808).
             WatchNowLayoutGroups()
             SettingsGroup(title: L10n.text("Playback History"),

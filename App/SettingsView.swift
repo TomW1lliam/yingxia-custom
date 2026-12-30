@@ -1747,7 +1747,7 @@ struct FormSettingsView: View {
         }
         if showing(.appearance) {
             Section {
-                FormLink(symbol: AppSection.home.icon, tint: Brand.cyan, title: L10n.text("Watch Now")) { WatchNowSettingsView() }
+                FormLink(symbol: AppSection.home.icon, tint: Brand.cyan, title: AppSection.home.title) { WatchNowSettingsView() }
                 .settingsAnchor(.watchNow)
                 FormLink(symbol: "sparkles", tint: Brand.cyan, title: L10n.text("Assistant"), value: L10n.text(assistantOn ? "On" : "Off")) {
                     AssistantSettingsView()
@@ -2305,7 +2305,7 @@ struct FormSettingsView: View {
         // The app's own pages as a grid of tiles, as a place rather than four more rows.
         Section {
             HStack(spacing: 10) {
-                shortcut("k-play-cyan", L10n.text("Watch Now"), id: "settings.watchNow", anchor: .watchNow) { WatchNowSettingsView() }
+                shortcut("k-play-cyan", AppSection.home.title, id: "settings.watchNow", anchor: .watchNow) { WatchNowSettingsView() }
                 shortcut("k-sliders-indigo", L10n.text("Playback"), id: "settings.playback", anchor: .playback) { PlaybackSettingsView() }
                 shortcut("k-palette-purple", L10n.text("Appearance"), id: "settings.appearance", anchor: .appearance) { AppearanceSettingsView() }
             }
@@ -2907,14 +2907,14 @@ private extension FormSettingsView {
                 keywords: ["bangumi", "bgm.tv", "番组计划", "班古米", "评分", "漫画", "小说", "动画", "动漫", "番剧", "同步", "rating", "manga", "novel", "anime", "sync"])
         }
 
-        add(.watchNow, title: L10n.text("Watch Now"), section: secGeneral,
+        add(.watchNow, title: AppSection.home.title, section: secGeneral,
             keywords: ["home", "watch now", "recommendations", "首页", "推荐", "立即观看"])
         add(.assistant, title: L10n.text("Assistant"), section: secGeneral, subtitle: L10n.text(assistantOn ? "On" : "Off"),
             keywords: ["assistant", "ai", "chatgpt", "openai", "gpt", "chat", "api key", "model", "mcp", "agent", "claude code", "codex", "智能体", "助手", "智能", "人工智能", "聊天", "助理", "アシスタント"])
         #if !os(tvOS)
         // Two features What's New sent people to Settings for (#3875): the alerts' switch, and the Assistant that
         // subtitle translation needs (the switch itself is in the player's Subtitles menu).
-        add(.followAlerts, title: L10n.text("New Episode Alerts"), section: L10n.text("Watch Now"),
+        add(.followAlerts, title: L10n.text("New Episode Alerts"), section: AppSection.home.title,
             keywords: ["new episode", "alert", "notification", "follow", "calendar", "新集", "提醒", "通知", "追剧", "关注", "更新", "新集提醒"])
         add(.subtitleTranslation, title: L10n.text("Translate with Assistant"), section: L10n.text("Assistant"),
             keywords: ["translate", "translation", "subtitle", "subtitles", "caption", "翻译", "字幕", "边看边翻译", "边看边译", "翻译字幕", "翻訳", "字幕翻訳", "번역", "자막"])
@@ -4283,16 +4283,27 @@ struct AppearanceSettingsView: View {
 struct SectionVisibilitySettingsView: View {
     @Environment(Store.self) private var store
     @AppStorage(PhoneTabs.storageKey) private var storedTabs = ""
+    @AppStorage(PhoneTabs.ipadMoreOrderKey) private var ipadMoreOrder = ""
     var body: some View {
-        let tabs = PhoneTabs(stored: storedTabs)
+        let grouped = PhoneTabs.usesGroupedIPad
+        let tabs = grouped ? PhoneTabs.groupedIPad(moreOrder: ipadMoreOrder) : PhoneTabs(stored: storedTabs)
         let listed = (tabs.bar + tabs.more).filter { $0 != .settings && !store.automaticHiddenSections.contains($0) }
         SettingsPage(title: L10n.text("Hide or Show Sections"), symbol: "eye.slash.fill", glassCards: true) {
             SettingsGroup(footer: L10n.text("Choose the sections the tab bar and More show. Settings always stays.")) {
                 ForEach(listed) { section in
                     Toggle(isOn: section == .festival ? holidays(in: tabs) : Binding(
-                        get: { !store.userHiddenSections.contains(section) },
+                        get: {
+                            if grouped && section == .home {
+                                return !store.userHiddenSections.contains(.home) || !store.userHiddenSections.contains(.live)
+                            }
+                            return !store.userHiddenSections.contains(section)
+                        },
                         set: { on in
-                            if on { store.userHiddenSections.remove(section) } else { store.userHiddenSections.insert(section) }
+                            if grouped && section == .home {
+                                if on { store.userHiddenSections.subtract([.home, .live]) }
+                                else { store.userHiddenSections.formUnion([.home, .live]) }
+                            } else if on { store.userHiddenSections.remove(section) }
+                            else { store.userHiddenSections.insert(section) }
                         })) {
                         FormLabel(symbol: section.icon, tint: section.glyphTint, title: section.title)
                     }
@@ -5606,7 +5617,7 @@ struct TVSettingsView: View {
                     .accessibilityIdentifier("settings.launchPage")
                 TVSettingsLink(title: L10n.text("Sidebar")) { TVSidebarSettingsView() }
                     .accessibilityIdentifier("settings.sidebar")
-                TVSettingsLink(title: L10n.text("Watch Now")) { WatchNowSettingsView() }
+                TVSettingsLink(title: AppSection.home.title) { WatchNowSettingsView() }
                 HomeHeroPosterSettingRow()
                 TVSettingsLink(title: L10n.text("Assistant"), value: L10n.text(assistantOn ? "On" : "Off")) { AssistantSettingsView() }
                 TVSettingsLink(title: L10n.text("App Icon"), value: AppIcons.shared.title) { AppIconSettingsView() }

@@ -4,6 +4,37 @@ import TVCore
 import ImageIO
 #endif
 
+/// Labels for the combined Watch page; keep legacy section IDs for saved settings and links.
+enum WatchNavigationLabels {
+    static var watch: String {
+        switch L10n.resolvedLanguage() {
+        case "zh-Hans": "观看"
+        case "zh-Hant": "觀看"
+        case "ja": "視聴"
+        case "ko": "시청"
+        default: "Watch"
+        }
+    }
+    static var onDemand: String {
+        switch L10n.resolvedLanguage() {
+        case "zh-Hans": "点播"
+        case "zh-Hant": "點播"
+        case "ja": "オンデマンド"
+        case "ko": "온디맨드"
+        default: "On Demand"
+        }
+    }
+    static var editOnDemand: String {
+        switch L10n.resolvedLanguage() {
+        case "zh-Hans": "编辑点播"
+        case "zh-Hant": "編輯點播"
+        case "ja": "オンデマンドを編集"
+        case "ko": "온디맨드 편집"
+        default: "Edit On Demand"
+        }
+    }
+}
+
 enum AppSection: String, CaseIterable, Identifiable, Hashable {
     /// `rss` is no longer a section of its own: RSS lives on the Sources page (Sources › RSS). The case stays so saved tab
     /// orders, launch pages, the assistant's "rss" page and QA's `-qaSection rss` still read; each leads to Sources › RSS.
@@ -33,6 +64,8 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     /// The raw values are also saved settings and QA arguments, so the offline cache keeps its old one.
     var title: String {
         if let activity { return activity.title.text() }
+        if self == .home { return WatchNavigationLabels.watch }
+        if self == .search { return L10n.text("Search") }
         return self == .downloads ? L10n.text("Offline Cache") : L10n.text(rawValue)
     }
     /// Where Software Update lives: Settings, or More when Settings is folded into it.
@@ -420,9 +453,10 @@ struct RootView: View {
             // button to it (Watch Now's Continue Watching, a search for a title) opened More's list instead (#9493). Its
             // page opens over the one the viewer is on, so Back returns there.
             .onChange(of: store.section) { previous, section in
-                if AppSection.customExcluded.contains(section) { store.section = tabs.contains(previous) && !AppSection.customExcluded.contains(previous) ? previous : .home; return }
-                guard previous != section, opensOverPage(section), let under = tabs.contains(previous) ? previous : tabs.first else { return }
-                store.section = under
+                let priorTab = tabIdentity(previous)
+                if AppSection.customExcluded.contains(section) { store.section = tabs.contains(priorTab) && !AppSection.customExcluded.contains(previous) ? previous : .home; return }
+                guard previous != section, opensOverPage(section), let under = tabs.contains(priorTab) ? priorTab : tabs.first else { return }
+                store.section = tabs.contains(priorTab) ? previous : under
                 sectionPaths.path(for: under).opener(Route { AnyView(SectionPage(section: section).tvDefaultControls()) })
             }
             #if os(tvOS)
@@ -442,8 +476,12 @@ struct RootView: View {
             }
             #endif
             #if os(iOS)
+            // VOD and live retain their section IDs but share the Watch navigation stack.
+            .onChange(of: store.watchPage) { _, _ in
+                if PhoneTabs.usesGroupedIPad { sectionPaths.path(for: .home).path = NavigationPath() }
+            }
             .minimizesTabBarOnScroll(collapsesTabBar)
-            .background { if FloatingTabBar.inUse { FloatingTabBar(section: store.section, accent: ColorThemes.shared.current.palette) } }
+            .background { if FloatingTabBar.inUse { FloatingTabBar(section: tabIdentity(store.section), accent: ColorThemes.shared.current.palette) } }
             .background {
                 if #available(iOS 26, *), collapsesTabBar, phoneTabs {
                     // A scroll back up brings a minimized bar back (#3923).
@@ -581,13 +619,29 @@ struct RootView: View {
     /// detached the More tab's pages from the app's environment, and the next page pushed there stopped the app
     /// ("No Observable object of type Store found", #2793, #3845).
     /// One switched off everywhere keeps the tab it opens over (`opensOverPage`).
+    private func tabIdentity(_ section: AppSection) -> AppSection {
+        #if os(iOS)
+        if PhoneTabs.usesGroupedIPad, section == .live { return .home }
+        #endif
+        return section
+    }
+
     private var tabSelection: Binding<AppSection> {
         Binding(get: { [tabs, store, inMoreTab] in
-            let section = store.section
+            let section = tabIdentity(store.section)
             if tabs.contains(section) { return section }
-            if !inMoreTab.contains(section), tabs.contains(store.previousSection) { return store.previousSection }
+            let previous = tabIdentity(store.previousSection)
+            if !inMoreTab.contains(section), tabs.contains(previous) { return previous }
             return tabs.contains(.more) ? .more : section
-        }, set: { [store] in store.section = $0 })
+        }, set: { [store] selected in
+            #if os(iOS)
+            if PhoneTabs.usesGroupedIPad, selected == .home {
+                store.section = store.watchPage
+                return
+            }
+            #endif
+            store.section = selected
+        })
     }
 
     @ViewBuilder private var tabView: some View {
@@ -701,7 +755,7 @@ struct RootView: View {
     private func opensOverPage(_ section: AppSection) -> Bool {
         switch section {
         case .more, .messages, .nowPlaying, .incognito, .festival, .activity1, .activity2, .activity3: false
-        default: !tabs.contains(section) && !inMoreTab.contains(section)
+        default: !tabs.contains(tabIdentity(section)) && !inMoreTab.contains(section)
         }
     }
 
@@ -854,7 +908,12 @@ struct SectionPage: View {
     private var marked: some View { page.incognitoIndicator() }
     @ViewBuilder private var page: some View {
         switch section {
-        case .home: HomeView()
+        case .home:
+            #if os(iOS)
+            if PhoneTabs.usesGroupedIPad { UnifiedWatchPage() } else { HomeView() }
+            #else
+            HomeView()
+            #endif
         case .discover: DiscoverView()
         case .search: GlobalSearchView()
         case .live: LiveView()
@@ -1613,9 +1672,14 @@ private struct RouteStack<Root: View>: View {
         self.root = root()
     }
     var body: some View {
+        #if os(iOS)
+        let acceptsLive = PhoneTabs.usesGroupedIPad && section == .home
+        #else
+        let acceptsLive = false
+        #endif
         NavigationStack(path: $stack.path) { root.blendingTabBar().routeDestinations() }
             .environment(\.openRoute, stack.opener)
-            .agentPages(accepts: { [section] in $0 == section }) { stack.path.append($0) }
+            .agentPages(accepts: { [section] in $0 == section || (acceptsLive && $0 == .live) }) { stack.path.append($0) }
             // A search for a video shows its results, not a page left pushed on Search's stack (`Store.videoSearches`).
             .onChange(of: store.videoSearches) { if section == .search { stack.path = NavigationPath() } }
     }
