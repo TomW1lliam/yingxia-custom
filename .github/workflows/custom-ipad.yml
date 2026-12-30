@@ -3,7 +3,7 @@ run-name: Build iPad custom 1.8.70 (109) with official PR 10983 slimming
 
 on:
   push:
-    branches: [review/ipad-1.8.70]
+    branches: [review/ipad-1.8.70, review/ipad-1.8.70-build-fix]
     paths:
       - '.github/workflows/custom-ipad.yml'
       - 'Scripts/**'
@@ -17,6 +17,7 @@ on:
       - 'project.yml'
       - 'Package.swift'
       - 'Package.resolved'
+      - 'Tests/Standalone/**'
   workflow_dispatch:
     inputs:
       aether:
@@ -42,6 +43,10 @@ jobs:
           persist-credentials: false
       - name: Compile and test CloudFilesDrive.playability early
         run: python3 Tests/Standalone/test_cloud_plays_compile.py
+      - name: Compile and run recently changed portable playback logic
+        run: |
+          swiftc -swift-version 6 -enable-bare-slash-regex Sources/TVCore/SilentStallMPVFallback.swift Sources/TVCore/LastOpenedPage.swift Sources/TVCore/EpisodeCompactTiles.swift Tests/Standalone/ReleaseCoreSmokeTests.swift -o /tmp/yingxia-release-core
+          /tmp/yingxia-release-core
       - name: Verify share grouping, resource routing and cache scope
         run: |
           swiftc -swift-version 6 Sources/TVCore/CloudShareResults.swift Tests/Standalone/CloudShareStandaloneTests.swift -o /tmp/yingxia-share
@@ -58,8 +63,20 @@ jobs:
         run: |
           swiftc -frontend -parse -swift-version 6 -enable-bare-slash-regex App/AudienceView.swift App/AudienceViews.swift App/AudienceProfileView.swift App/DiscoverView.swift App/DiscoverDetailView.swift App/DiscoverSearchView.swift App/DiscoverCommented.swift App/DiscoverTitleNotes.swift App/WatchAudience.swift App/DiscoveryView.swift App/SitesView.swift App/CloudShareResultsView.swift App/Store.swift App/TVBoxApp.swift App/RootView.swift App/MoreView.swift App/SettingsView.swift App/CacheSettingsView.swift App/Festivals.swift App/FestivalViews.swift App/AssistantSubtitles.swift App/BackupViews.swift App/DownloadsView.swift App/FollowNotifications.swift App/HomeView.swift App/MusicIntents.swift App/PlayerView.swift App/SourcesLibraryView.swift App/WatchNowEditor.swift App/WidgetGalleryQA.swift App/WidgetLinks.swift App/WidgetPublisher.swift Sources/TVCore/BackupParts.swift Sources/TVCore/Catalog.swift Sources/TVCore/CloudShareCatalog.swift Sources/TVCore/CloudShareResults.swift Sources/TVCore/KokoroTokenizer.swift Sources/TVCore/KokoroVoice.swift Sources/TVCore/LocalCacheFiles.swift Sources/TVCore/SubscriptionMerge.swift Sources/TVCore/WidgetItems.swift Package.swift App/FloatingTabBar.swift App/MobilePlayer.swift App/PictureInPictureFeeds.swift Sources/TVCore/CloudStreams.swift Sources/TVCore/DolbyVisionFrames.swift Sources/TVCore/GuangyaFiles.swift Sources/TVCore/PlaybackHistory.swift App/PlayerEpisodes.swift App/PlaybackView.swift Sources/TVCore/SilentStallMPVFallback.swift Sources/TVCore/EpisodeCompactTiles.swift Sources/TVCore/HistorySourcePick.swift App/PlaybackHistoryView.swift Sources/TVCore/TMDBUpcoming.swift App/DiscoverUpcoming.swift Sources/TVCore/CloudFiles.swift Sources/TVCore/WebDAV.swift App/ViewerDanmakuView.swift Sources/TVCore/BilibiliAPI.swift Sources/TVCore/BilibiliDanmakuTarget.swift App/PlayerControls.swift Sources/TVCore/LastOpenedPage.swift App/WatchNowPhone.swift App/TMDBViews.swift Sources/TVCore/Emby.swift Sources/TVCore/EpisodeLabels.swift Sources/TVCore/BaiduFiles.swift App/PinnedSourcesCards.swift App/WatchNowTV.swift App/SearchHistoryTags.swift
           for script in Scripts/build-custom-ipad.sh Scripts/build-custom-ipad-onnx.sh Scripts/build-apple-aether.sh Scripts/check-aether-frameworks.sh Scripts/build-apple-ffmpeg.sh Scripts/build-apple-libass.sh Scripts/build-apple-python.sh Scripts/embed-node-mobile.sh Scripts/package-apple-runtime.sh Scripts/sync-apple-javahost.sh; do bash -n "$script"; done
-  build:
+  ios-preflight:
     needs: preflight
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate actual iOS SDK and SwiftUI types before building native dependencies
+        run: |
+          xcodebuild -version
+          python3 Tests/Standalone/test_ios_sdk_preflight.py
+  build:
+    needs: [preflight, ios-preflight]
     if: github.ref_name == 'review/ipad-1.8.70'
     runs-on: xcode-27
     timeout-minutes: 350
