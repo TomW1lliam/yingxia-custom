@@ -5506,3 +5506,6 @@
 "Last Read" = "最後に読んだ日";
 "From Source" = "ソース";
 "Removes this filter" = "このフィルターを解除します";
+"Last Opened Page" = "前回開いたページ";
+"Show in One Row" = "1行で表示";
+"Show as Cards" = "カードで表示";
