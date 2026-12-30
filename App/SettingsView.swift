@@ -1787,8 +1787,10 @@ struct FormSettingsView: View {
                 CoverShapePicker()
                 FullPosterTitlesToggle()
                 WatchNowHeroTitlePicker()
-                Picker(selection: Binding(get: { store.launchSection ?? .home }, set: { store.launchSection = $0 })) {
-                    ForEach(AppSection.launchChoices.filter { !store.hiddenSections.contains($0) }) { Text($0.title).tag($0) }
+                Picker(selection: Binding<AppSection?>(get: { store.launchesOnLastPage ? nil : store.launchSection ?? .home },
+                                                   set: { if let section = $0 { store.launchSection = section } else { store.launchOnLastPage() } })) {
+                    ForEach(AppSection.launchChoices.filter { !store.hiddenSections.contains($0) }) { Text($0.title).tag(Optional($0)) }
+                    Text(L10n.text("Last Opened Page")).tag(AppSection?.none)
                 } label: {
                     FormLabel(symbol: "house.fill", tint: .gray, title: L10n.text("Launch Page"))
                 }
@@ -3114,7 +3116,7 @@ private extension FormSettingsView {
         add(.hiddenSections, title: L10n.text("Hide or Show Sections"), section: secGeneral,
             keywords: ["hide", "show", "sections", "music", "manga", "novels", "隐藏", "显示", "栏目", "小说", "音乐", "漫画"])
         add(.launchPage, title: L10n.text("Launch Page"), section: secGeneral,
-            keywords: ["launch", "start", "open on", "home", "tab", "启动", "打开", "首页", "默认页"])
+            keywords: ["launch", "start", "open on", "home", "tab", "last opened", "启动", "打开", "首页", "默认页", "上次"])
         add(.tabBarLabels, title: L10n.text("Tab Bar Labels"), section: secGeneral,
             keywords: ["tab", "labels", "标签栏", "文字"])
         add(.language, title: L10n.text("Language"), section: secGeneral,
@@ -3143,7 +3145,7 @@ private extension FormSettingsView {
                 keywords: ["detail", "description", "synopsis", "overview", "simplified", "traditional", "script", "convert", "简介", "詳情", "详情", "繁简", "简体", "繁体", "轉換", "转换"])
         }
         add(.launchPage, title: L10n.text("Launch Page"), section: secGeneral,
-            keywords: ["launch", "start", "open on", "home", "tab", "启动", "打开", "首页", "默认页"])
+            keywords: ["launch", "start", "open on", "home", "tab", "last opened", "启动", "打开", "首页", "默认页", "上次"])
         #endif
         #if os(macOS)
         // On iPhone and iPad it is a row of Privacy.
@@ -4235,8 +4237,10 @@ struct AppearanceSettingsView: View {
                 .settingsAnchor(.categoryFilterRows)
             }
             SettingsGroup {
-                Picker(selection: Binding(get: { store.launchSection ?? .home }, set: { store.launchSection = $0 })) {
-                    ForEach(AppSection.launchChoices.filter { !store.hiddenSections.contains($0) }) { Text($0.title).tag($0) }
+                Picker(selection: Binding<AppSection?>(get: { store.launchesOnLastPage ? nil : store.launchSection ?? .home },
+                                                   set: { if let section = $0 { store.launchSection = section } else { store.launchOnLastPage() } })) {
+                    ForEach(AppSection.launchChoices.filter { !store.hiddenSections.contains($0) }) { Text($0.title).tag(Optional($0)) }
+                    Text(L10n.text("Last Opened Page")).tag(AppSection?.none)
                 } label: {
                     FormLabel(symbol: "house.fill", tint: .green, title: L10n.text("Launch Page"))
                 }
@@ -5598,7 +5602,7 @@ struct TVSettingsView: View {
                 TVSettingsSection { TVSettingsLink(title: L10n.text("Bangumi")) { BangumiAccountView() } }
             }
             TVSettingsSection {
-                TVSettingsLink(title: L10n.text("Launch Page"), value: store.openingSection.title) { LaunchPageSettingsView() }
+                TVSettingsLink(title: L10n.text("Launch Page"), value: store.launchesOnLastPage ? L10n.text("Last Opened Page") : store.openingSection.title) { LaunchPageSettingsView() }
                     .accessibilityIdentifier("settings.launchPage")
                 TVSettingsLink(title: L10n.text("Sidebar")) { TVSidebarSettingsView() }
                     .accessibilityIdentifier("settings.sidebar")
@@ -6019,9 +6023,12 @@ struct LaunchPageSettingsView: View {
                 let shown = Festivals.shared.placing(store.sidebarLayout.shown(hiding: store.hiddenSections))
                 let choices = AppSection.launchChoices.filter(shown.contains)
                 ForEach(choices.isEmpty ? [store.openingSection] : choices) { section in
-                    TVSettingsAction(title: section.title, value: store.openingSection == section ? "✓" : nil) { store.launchSection = section }
-                        .accessibilityAddTraits(store.openingSection == section ? .isSelected : [])
+                    let chosen = !store.launchesOnLastPage && store.openingSection == section
+                    TVSettingsAction(title: section.title, value: chosen ? "✓" : nil) { store.launchSection = section }
+                        .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
+                TVSettingsAction(title: L10n.text("Last Opened Page"), value: store.launchesOnLastPage ? "✓" : nil) { store.launchOnLastPage() }
+                    .accessibilityAddTraits(store.launchesOnLastPage ? .isSelected : [])
                 LaunchRecommendationSetting()
             }
         }
