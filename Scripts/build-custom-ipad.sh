@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PHASE="${1:-all}"
-case "$PHASE" in all|dependencies|native|aether|app) ;; *) echo "usage: $0 [all|dependencies|native|aether|app]" >&2; exit 2 ;; esac
+case "$PHASE" in all|dependencies|native|aether|app|preflight) ;; *) echo "usage: $0 [all|dependencies|native|aether|app|preflight]" >&2; exit 2 ;; esac
 
 export AETHER="${AETHER:-1}"
 export AETHER_SLICES="${AETHER_SLICES:-ios}"
@@ -15,8 +15,26 @@ export TVBOX_APPLE_PLATFORM=ios
 APP_ID="${CUSTOM_APP_ID:-com.tomw1lliam.yingxiacustom}"
 OUT="$PWD/build/custom-ipad"
 DERIVED="$OUT/DerivedData"
-BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-Release}"
+# Public-source forks do not possess the official private-script release vault.
+# Keep the supported Debug configuration (including DEBUG conditions) and use
+# release-style code optimization/local symbol stripping for a smaller IPA.
+BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-Debug}"
 case "$BUILD_CONFIGURATION" in Debug|Release) ;; *) echo "Invalid BUILD_CONFIGURATION: $BUILD_CONFIGURATION" >&2; exit 2 ;; esac
+if [ "$BUILD_CONFIGURATION" = Release ]; then
+  if ! bash Scripts/generate-script-vault.sh --check >/dev/null; then
+    echo "error: Release requires the official private-script vault; use Debug for public-source builds (Docs/PRIVATE_SCRIPTS.md)." >&2
+    exit 1
+  fi
+fi
+BUILD_OPTIMIZATIONS=(STRIP_STYLE=non-global)
+if [ "$BUILD_CONFIGURATION" = Debug ]; then
+  BUILD_OPTIMIZATIONS=(STRIP_SYMBOLS_Debug=YES STRIP_STYLE=non-global SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule)
+fi
+if [ "$PHASE" = preflight ]; then
+  printf 'Build configuration: %s\n' "$BUILD_CONFIGURATION"
+  printf 'Build optimizations: %s\n' "${BUILD_OPTIMIZATIONS[*]}"
+  exit 0
+fi
 
 if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
   echo "This custom iPad build requires an Apple-silicon macOS runner." >&2
@@ -62,7 +80,7 @@ run Scripts/xcodebuild-cached.sh -project TVBox.xcodeproj -scheme TVBox-iOS \
   -configuration "$BUILD_CONFIGURATION" -destination 'generic/platform=iOS' \
   -derivedDataPath "$DERIVED" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-  "YINGXIA_APP_ID=$APP_ID" "AETHER=$AETHER" build
+  "YINGXIA_APP_ID=$APP_ID" "AETHER=$AETHER" "${BUILD_OPTIMIZATIONS[@]}" build
 
 APP="$DERIVED/Build/Products/${BUILD_CONFIGURATION}-iphoneos/TVBox-iOS.app"
 test -d "$APP"

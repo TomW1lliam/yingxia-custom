@@ -1,5 +1,5 @@
 name: Build unsigned iPad custom app
-run-name: Build iPad custom 1.8.70 (109) with official PR 10983 slimming
+run-name: Build iPad custom 1.8.70 (109) optimized public-source IPA
 
 on:
   push:
@@ -29,6 +29,10 @@ on:
 permissions:
   contents: read
 
+# Official Release is gated on a private vault unavailable to public CI.
+env:
+  BUILD_CONFIGURATION: Debug
+
 concurrency:
   group: ipad-build-${{ github.ref }}
   cancel-in-progress: true
@@ -41,6 +45,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify public-source build configuration before macOS allocation
+        run: |
+          test "$BUILD_CONFIGURATION" = Debug
+          bash Scripts/build-custom-ipad.sh preflight
+          if BUILD_CONFIGURATION=Release bash Scripts/build-custom-ipad.sh preflight >/tmp/vault-check.log 2>&1; then
+            echo "Expected the public checkout to reject Release without the private vault"
+            exit 1
+          fi
+          grep -F 'Release requires the official private-script vault' /tmp/vault-check.log
       - name: Compile and test CloudFilesDrive.playability early
         run: python3 Tests/Standalone/test_cloud_plays_compile.py
       - name: Compile and run recently changed portable playback logic
@@ -74,7 +87,6 @@ jobs:
       JOBS: '2'
       COMPILE_CACHE: '0'
       DISCARD_JVM_WORK: '1'
-      BUILD_CONFIGURATION: Release
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
@@ -85,6 +97,7 @@ jobs:
       - name: Validate iOS SDK on this same build runner before native compilation
         timeout-minutes: 20
         run: |
+          bash Scripts/build-custom-ipad.sh preflight
           xcodebuild -version
           python3 Tests/Standalone/test_ios_sdk_preflight.py
       - name: Set up Java 19
@@ -159,7 +172,7 @@ jobs:
         run: |
           set -euo pipefail
           bash Scripts/build-custom-ipad.sh app 2>&1 | tee -a build/custom-ipad/build.log
-      - name: Record slimmer Release package sizes
+      - name: Record optimized public-source package sizes
         shell: bash
         run: |
           python3 - <<'PY'
@@ -171,13 +184,13 @@ jobs:
               if p.is_symlink(): return 0
               if p.is_file(): return p.stat().st_size
               return sum(x.stat().st_size for x in p.rglob('*') if x.is_file() and not x.is_symlink())
-          data={'configuration':'Release','ipa_bytes':ipa.stat().st_size,'app_bytes':size(app),'top_level_bytes':{p.name:size(p) for p in sorted(app.iterdir())},'framework_bytes':{p.name:size(p) for p in sorted((app/'Frameworks').iterdir())}}
+          data={'configuration':os.environ['BUILD_CONFIGURATION'],'profile':'optimized-public-source','ipa_bytes':ipa.stat().st_size,'app_bytes':size(app),'top_level_bytes':{p.name:size(p) for p in sorted(app.iterdir())},'framework_bytes':{p.name:size(p) for p in sorted((app/'Frameworks').iterdir())}}
           with zipfile.ZipFile(ipa) as z:
               data['ipa_uncompressed_bytes']=sum(x.file_size for x in z.infolist())
           (out/'size-report.json').write_text(json.dumps(data,indent=2)+'\n')
           print(json.dumps(data,indent=2))
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
-              f.write(f"### Slim Release size\n- IPA: {data['ipa_bytes']/1e6:.2f} MB\n- App: {data['app_bytes']/1e6:.2f} MB\n")
+              f.write(f"### Optimized public-source IPA size\n- IPA: {data['ipa_bytes']/1e6:.2f} MB\n- App: {data['app_bytes']/1e6:.2f} MB\n")
           PY
       - name: Upload unsigned IPA
         if: success()
