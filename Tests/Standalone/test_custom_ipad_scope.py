@@ -60,6 +60,8 @@ class CustomIPadScope(unittest.TestCase):
         tags = self.read("App/SearchHistoryTags.swift")
         self.assertIn("Button { search(query) }", tags)
         self.assertIn("Button { remove(query) }", tags)
+        self.assertIn("struct SearchTagFlow: SwiftUI.Layout", tags)
+        self.assertEqual(tags.count("subviews: SwiftUI.LayoutSubviews"), 3)
         self.assertIn("AppSection.customExcluded", self.read("App/MoreView.swift"))
 
     def test_device_libass_archive_matches_recipe(self):
