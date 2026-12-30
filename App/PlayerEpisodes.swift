@@ -251,7 +251,7 @@ struct PlayerEpisodesSheet: View {
                                 uniquingKeysWith: { first, _ in first })
         // Sized as the online sheet's tiles are (`grid`). The line is the strip above, as there, not a second line on
         // every tile.
-        let short = (titles.values.map(\.count).max() ?? 0) <= 6
+        let short = titles.values.allSatisfy(Self.fitsShortTile)
         let rows = !short && items.contains { Self.overflowsCard(titles[$0.id] ?? $0.episode, withDetail: false) }
         let wide = short && titles.values.contains { $0.unicodeScalars.contains { $0.value >= 0x2E80 } }
         let minimum = wide ? Self.wideShortTile : short ? Self.shortTile : Self.longTile
@@ -326,7 +326,7 @@ struct PlayerEpisodesSheet: View {
         let titles = Dictionary(items.map { ($0.id, EpisodeLabels.displayLabel(EpisodeRow.title($0.name))) },
                                 uniquingKeysWith: { first, _ in first })
         // Sized as the cached sheet's tiles are (`cachedGrid`).
-        let short = (titles.values.map(\.count).max() ?? 0) <= 6
+        let short = titles.values.allSatisfy(Self.fitsShortTile)
         let rows = !short && items.contains { Self.overflowsCard(titles[$0.id] ?? $0.name, withDetail: false) }
         let wide = short && titles.values.contains { $0.unicodeScalars.contains { $0.value >= 0x2E80 } }
         let minimum = wide ? Self.wideShortTile : short ? Self.shortTile : Self.longTile
@@ -381,8 +381,9 @@ struct PlayerEpisodesSheet: View {
             EpisodePagesColumn {
                 header(catalog, title: SeasonTitles.title(catalog.video.name, following: flag, among: allFlags), count: items.count, offersCovers: !listOnly && items.count > 1 && !tmdbPending(catalog) && tmdb.episodeTiles(items, among: episodes).isEmpty)
                 if flags.count > 1 {
-                    SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: flag) {
-                        selectedFlag = $0; page = nil
+                    SourceStrip(items: flags.map { .init(id: $0, name: $0.isEmpty ? L10n.text("Play") : $0) }, selection: flag) { line in
+                        selectedFlag = line; page = nil
+                        switchLine(to: line, episodes: episodes, current: current)
                     }
                     .contentMargins(.horizontal, 16, for: .scrollContent).scrollClipDisabled()
                     .padding(.horizontal, -16)
@@ -405,6 +406,21 @@ struct PlayerEpisodesSheet: View {
         // show) or another line opens at it again.
         .modifier(OpensAtEpisode(current?.id))
         .id("\(flag)|\(tiles)|\(shownPage ?? -1)|\(listOnly)")
+    }
+
+    /// Choosing another line (a quality such as P1 or P2) plays the same episode on it (#10535), instead of
+    /// only browsing that line until an episode is tapped. The match is `EpisodePlaylist.alternates`': the
+    /// exact name, else a unique episode number, else a single-episode film on both lines. No unique match
+    /// plays nothing and the sheet stays open on the chosen line, so a switch never lands on a wrong episode.
+    /// A season is not a mirror line: choosing one only browses it, as on the video's page (#5715).
+    private func switchLine(to line: String, episodes: [Episode], current: Episode?) {
+        guard let current, line != current.flag,
+              !SeasonTitles.isSeasonChange(from: current.flag, to: line),
+              let context = playing.historyContext,
+              let same = EpisodePlaylist(episodes).alternates(for: context).first(where: { $0.flag == line })
+        else { return }
+        picked = true
+        store.selectEpisode(same, from: playing)
     }
 
     /// The pages of a long series as a row of tabs, which `EpisodePagesColumn` keeps at the top of the sheet (#5013).
@@ -477,7 +493,7 @@ struct PlayerEpisodesSheet: View {
         // 第1集, 01, 4K国语: small tiles. Longer titles: two-line cards. File names a card would cut short: a row
         // each, the whole name, because what tells two files of a film apart (HDR, the audio, the subtitles) is at the
         // end of the name, where a card's … was (#897).
-        let short = (titles.values.map(\.count).max() ?? 0) <= 6
+        let short = titles.values.allSatisfy(Self.fitsShortTile)
         let rows = !showsStills && !short && titles.contains { Self.overflowsCard($0.value, withDetail: details[$0.key] != nil) }
         // A Chinese or Japanese character is about twice as wide as a digit: 第307集 needs a wider tile than 01 (#3153).
         let wide = short && titles.values.contains { $0.unicodeScalars.contains { $0.value >= 0x2E80 } }
@@ -531,6 +547,8 @@ struct PlayerEpisodesSheet: View {
     #else
     private static let stillTile: CGFloat = 160, shortTile: CGFloat = 76, wideShortTile: CGFloat = 96, longTile: CGFloat = 220
     #endif
+
+    private static func fitsShortTile(_ title: String) -> Bool { title.count <= 6 || EpisodeCompactTiles.isShortTitle(title) }
 
     /// Whether a card at its narrowest shows less than the whole title: one line above the file's detail, two without
     /// it. A card's line holds about 26 Latin letters or digits, or 13 Chinese characters.
