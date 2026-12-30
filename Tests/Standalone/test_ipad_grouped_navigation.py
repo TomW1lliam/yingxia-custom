@@ -46,6 +46,28 @@ class GroupedNavigationTests(unittest.TestCase):
         self.assertIn("categoryFilters = [:]", view)
         self.assertIn("store.recommendationSites(config)", view)
 
+    def test_unified_watch_routes_and_content(self):
+        root = (ROOT / "App/RootView.swift").read_text()
+        home = (ROOT / "App/HomeView.swift").read_text()
+        live = (ROOT / "App/LiveView.swift").read_text()
+        store = (ROOT / "App/Store.swift").read_text()
+        search = (ROOT / "App/DiscoveryView.swift").read_text()
+        self.assertIn('home = "Watch Now"', root)
+        self.assertIn('search = "Global Search"', root)
+        self.assertIn('if self == .search { return L10n.text("Search") }', root)
+        self.assertIn('section == .live { return .home }', root)
+        self.assertIn('store.section = store.watchPage', root)
+        self.assertIn('if section == .home || section == .live { watchPage = section }', store)
+        self.assertIn('UnifiedWatchPage()', root)
+        self.assertIn('kind(.home, title: WatchNavigationLabels.onDemand)', home)
+        self.assertIn('kind(.live, title: L10n.text("Live TV"))', home)
+        self.assertIn('LiveView(embeddedInWatch: true)', home)
+        self.assertIn('HomeView(embeddedInWatch: true)', home)
+        self.assertIn('!(embeddedInWatch && $0 == .liveTV)', home)
+        self.assertIn('inlineLiveControls', live)
+        self.assertIn('watchRecommendationHeader', search)
+        self.assertIn('.screenTitle(L10n.text("Search"))', search)
+
     @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler available in CI")
     def test_grouping_function_with_swift(self):
         more = (ROOT / "App/MoreView.swift").read_text()
@@ -63,7 +85,10 @@ struct PhoneTabs {
 """ + standard + "\n" + function + """
 }
 let normal = PhoneTabs.groupedIPad(moreOrder: "")
-precondition(normal.bar == [.home, .discover, .live, .search])
+precondition(normal.bar == [.home, .discover, .search])
+precondition(!normal.more.contains(.live))
+precondition(PhoneTabs.groupedIPad(moreOrder: "", hiding: [.home]).bar == [.home, .discover, .search])
+precondition(PhoneTabs.groupedIPad(moreOrder: "", hiding: [.home, .live]).bar == [.discover, .search])
 precondition(normal.more == [.sites, .files, .history, .favorites, .downloads, .incognito, .settings])
 let migrated = PhoneTabs.groupedIPad(moreOrder: "settings,settings,home,manga,sites,music,more,downloads", hiding: [.settings, .files, .live])
 precondition(migrated.bar == [.home, .discover, .search])

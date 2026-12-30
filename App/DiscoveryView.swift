@@ -503,7 +503,7 @@ struct GlobalSearchView: View {
                 }
             }
             .screenBackdrop()
-            .screenTitle(L10n.text("Global Search"))
+            .screenTitle(L10n.text("Search"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .opaqueTabBar()
@@ -1991,6 +1991,8 @@ struct RecommendationsView: View {
     var fixedSite: Site? = nil
     /// Apple TV's Watch Now: the picks as a row of covers, then a row for each of the source's first categories.
     var rails = false
+    /// Watch has its own type tabs, so its source actions belong to the recommendation heading.
+    var groupedWatch = false
     /// The open profile's pick, not one value shared by everyone (#6786). The main profile keeps the standard
     /// defaults, so long-time users keep the source they chose; other profiles hold their own.
     @AppStorage(RecommendationSource.key, store: Profiles.shared.currentDefaults) private var sourceKey = ""
@@ -2180,14 +2182,19 @@ struct RecommendationsView: View {
             .help(L10n.text("Recommendation Source"))
             #endif
             Button { openSite(site) } label: {
-                HStack(spacing: 6) {
-                    Text(L10n.text("Details")).lineLimit(1)
+                let label = HStack(spacing: 4) {
+                    Text(L10n.text(groupedWatch ? "Show Details" : "Details")).lineLimit(1)
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 14).frame(height: SourceStrip.controlSize)
-                .glassOrFill(.regular.interactive(), Color.primary.opacity(0.06), in: Capsule())
-                .contentShape(Capsule())
+                .font(.subheadline.weight(.medium))
+                .frame(height: SourceStrip.controlSize)
+                if groupedWatch {
+                    label.foregroundStyle(.secondary).padding(.horizontal, 4).contentShape(Rectangle())
+                } else {
+                    label.padding(.horizontal, 14)
+                        .glassOrFill(.regular.interactive(), Color.primary.opacity(0.06), in: Capsule())
+                        .contentShape(Capsule())
+                }
             }
             .buttonStyle(.plain)
             .fixedSize()
@@ -2303,13 +2310,39 @@ struct RecommendationsView: View {
         forceRefresh = false
     }
 
+    #if !os(tvOS)
+    private var watchRecommendationHeader: some View {
+        let heading = Text(L10n.text("Recommendations")).font(.title3.weight(.bold))
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                heading
+                Spacer(minLength: 12)
+                watchRecommendationActions
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                heading
+                watchRecommendationActions
+            }
+        }
+    }
+
+    private var watchRecommendationActions: some View {
+        HStack(spacing: 10) {
+            if fixedSite == nil, let site { sourcePickerButton(site) }
+            recommendationControls.fixedSize()
+        }
+    }
+    #endif
+
     /// The source's picks in a grid, under its categories as chips.
     private var grid: some View {
         VStack(alignment: .leading, spacing: 16) {
             #if os(tvOS)
             recommendationControls.tvFocusSection()
             #else
-            if fixedSite == nil, let site, sites.count > 1, usesSourcePicker {
+            if groupedWatch {
+                watchRecommendationHeader
+            } else if fixedSite == nil, let site, sites.count > 1, usesSourcePicker {
                 HStack(spacing: 10) {
                     sourcePickerButton(site)
                     Spacer(minLength: 0)
@@ -2497,7 +2530,11 @@ struct RecommendationsView: View {
     /// categories, as on Apple TV. A category's heading opens that category on the source's page.
     private var phoneRails: some View {
         VStack(alignment: .leading, spacing: 30) {
-            // One line: the source and its switch stand in for the heading (#997), with Refresh at the end.
+            // The combined page has its own recommendation heading and subordinate controls.
+            Group {
+            if groupedWatch {
+                watchRecommendationHeader
+            } else {
             HStack(spacing: 8) {
                 if fixedSite == nil, let site, sites.count > 1, usesSourcePicker {
                     sourcePickerButton(site)
@@ -2506,6 +2543,8 @@ struct RecommendationsView: View {
                 }
                 Spacer(minLength: 8)
                 recommendationControls.fixedSize()
+            }
+            }
             }
             .padding(.horizontal, DiscoverLayout.gutter)
             // Every category row starts loading with the heading, not when it scrolls on screen.

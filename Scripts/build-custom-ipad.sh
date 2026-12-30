@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PHASE="${1:-all}"
-case "$PHASE" in all|dependencies|native|aether|app|preflight) ;; *) echo "usage: $0 [all|dependencies|native|aether|app|preflight]" >&2; exit 2 ;; esac
+case "$PHASE" in all|dependencies|native|java|python|hosts|media|aether|app|preflight) ;; *) echo "usage: $0 [all|dependencies|native|java|python|hosts|media|aether|app|preflight]" >&2; exit 2 ;; esac
 
 export AETHER="${AETHER:-1}"
 export AETHER_SLICES="${AETHER_SLICES:-ios}"
@@ -49,32 +49,84 @@ run() {
   "$@"
   df -h .
 }
-if [ "$PHASE" = all ] || [ "$PHASE" = dependencies ] || [ "$PHASE" = native ]; then
-run Scripts/build-java-host.sh
-run Scripts/build-script-host.sh
-run Scripts/build-python-host.sh
-# Neither the published Node framework nor the open-source scripts require a signing identity.
-# Do not accept a successful Debug build with an absent CatPawOpen engine.
-run Scripts/fetch-node-mobile.sh
-run Scripts/package-apple-runtime.sh ios
-test -s build/AppleRuntime/iphoneos/lib/libTVAppleRuntime.a
-test -s build/AppleRuntime/iphoneos/Resources/JavaHost/host.jar
-# On this disposable runner the packaged runtime is sufficient for Xcode.
-# Preserve local/intermediate trees unless the caller explicitly opts in.
-if [ "${DISCARD_JVM_WORK:-0}" = 1 ] && [ "${CI:-false}" = true ]; then
-  rm -rf "$PWD/build/apple-runtime"
+# A cache may replace a build only after an exact recipe hit and structural checks.
+# Save each completed runtime independently in CI, rather than waiting for every media engine.
+JAVA_DEVICE="$PWD/build/AppleRuntime/iphoneos"
+PYTHON_DEVICE="$PWD/build/ApplePython/iphoneos"
+valid_java() {
+  [ -s "$JAVA_DEVICE/lib/libTVAppleRuntime.a" ] &&
+  [ -s "$JAVA_DEVICE/include/jni.h" ] &&
+  [ -s "$JAVA_DEVICE/include/jni_md.h" ] &&
+  [ -s "$JAVA_DEVICE/Resources/lib/lib/modules" ] &&
+  [ -s "$JAVA_DEVICE/Resources/lib/lib/security/cacerts" ] &&
+  [ -s "$JAVA_DEVICE/Resources/JavaHost/apple-bindings.jar" ] &&
+  [ -s "$JAVA_DEVICE/Resources/JavaHost/host.jar" ] &&
+  [ -s "$PWD/build/JavaHost/host.jar" ] &&
+  [ -x "$PWD/build/JavaHost/jre/bin/java" ] &&
+  CONFIGURATION=Release bash Scripts/check-apple-runtime.sh "$JAVA_DEVICE" &&
+  bash Scripts/check-java-host.sh "$JAVA_DEVICE/Resources/JavaHost/host.jar" "$PWD/build/JavaHost/host.jar" &&
+  xcrun lipo -verify_arch arm64 "$JAVA_DEVICE/lib/libTVAppleRuntime.a" &&
+  python3 Scripts/check-custom-runtime-cache.py java "$JAVA_DEVICE" "$PWD/build/JavaHost"
+}
+valid_python() {
+  [ -s "$PYTHON_DEVICE/Frameworks/Python.framework/Python" ] &&
+  [ -s "$PYTHON_DEVICE/PythonHost/host.py" ] &&
+  [ -s "$PYTHON_DEVICE/PythonHost/cancellation.py" ] &&
+  [ -s "$PYTHON_DEVICE/PythonHost/base/spider.py" ] &&
+  [ -s "$PYTHON_DEVICE/python/lib/python3.14/encodings/__init__.py" ] &&
+  xcrun lipo -verify_arch arm64 "$PYTHON_DEVICE/Frameworks/Python.framework/Python" &&
+  python3 Scripts/check-custom-runtime-cache.py python "$PYTHON_DEVICE"
+}
+combined=false
+case "$PHASE" in all|dependencies|native) combined=true ;; esac
+if [ "$combined" = true ] || [ "$PHASE" = java ]; then
+  if [ "${JAVA_RUNTIME_CACHE_HIT:-false}" = true ] && valid_java; then
+    echo "Java runtime exact cache validated; skipping JVM/host rebuild"
+  else
+    echo "Java runtime cache unavailable or invalid; rebuilding"
+    # Never merge corrupt cache contents into a fresh output. Only remove CI build products.
+    if [ "${JAVA_RUNTIME_CACHE_HIT:-false}" = true ] && [ "${CI:-false}" = true ]; then
+      rm -rf "$JAVA_DEVICE" "$PWD/build/JavaHost"
+    fi
+    run Scripts/build-java-host.sh
+    run Scripts/package-apple-runtime.sh ios
+    run python3 Scripts/check-custom-runtime-cache.py --write java "$JAVA_DEVICE" "$PWD/build/JavaHost"
+    valid_java
+  fi
+  if [ "${DISCARD_JVM_WORK:-0}" = 1 ] && [ "${CI:-false}" = true ]; then
+    rm -rf "$PWD/build/apple-runtime"
+  fi
 fi
-run Scripts/build-apple-python.sh ios
-run Scripts/build-apple-ffmpeg.sh
-run Scripts/build-apple-libass.sh
-run bash Scripts/build-custom-ipad-onnx.sh
-run Scripts/build-apple-mpv.sh
+if [ "$combined" = true ] || [ "$PHASE" = python ]; then
+  if [ "${PYTHON_RUNTIME_CACHE_HIT:-false}" = true ] && valid_python; then
+    echo "Python runtime exact cache validated; skipping device Python rebuild"
+  else
+    echo "Python runtime cache unavailable or invalid; rebuilding"
+    run Scripts/build-apple-python.sh ios
+    run python3 Scripts/check-custom-runtime-cache.py --write python "$PYTHON_DEVICE"
+    valid_python
+  fi
+fi
+if [ "$combined" = true ] || [ "$PHASE" = hosts ]; then
+  run Scripts/build-script-host.sh
+  run Scripts/build-python-host.sh
+  # CatPawOpen is required even for a public-source Debug build.
+  run Scripts/fetch-node-mobile.sh
+fi
+if [ "$combined" = true ] || [ "$PHASE" = media ]; then
+  run Scripts/build-apple-ffmpeg.sh
+  run Scripts/build-apple-libass.sh
+  run bash Scripts/build-custom-ipad-onnx.sh
+  run Scripts/build-apple-mpv.sh
 fi
 # Run Aether separately in CI, after the native caches have been saved. AETHER=0 still creates Xcode stand-ins.
 if [ "$PHASE" = all ] || [ "$PHASE" = dependencies ] || [ "$PHASE" = aether ]; then
   run Scripts/build-apple-aether.sh
 fi
-case "$PHASE" in dependencies|native|aether) exit 0 ;; esac
+case "$PHASE" in dependencies|native|java|python|hosts|media|aether) exit 0 ;; esac
+# Fail before Xcode if a restored runtime is missing or has changed since validation.
+valid_java
+valid_python
 run xcodegen generate
 run Scripts/xcodebuild-cached.sh -project TVBox.xcodeproj -scheme TVBox-iOS \
   -configuration "$BUILD_CONFIGURATION" -destination 'generic/platform=iOS' \

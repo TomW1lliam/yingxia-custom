@@ -7,6 +7,7 @@ private enum FavoriteChannelShortcuts {
 }
 
 struct LiveView: View {
+    var embeddedInWatch = false
     @Environment(Store.self) private var store
     @State private var query = ""
     /// Submitting a search, or picking a recent one, puts the keyboard away, as Global Search does: the
@@ -29,10 +30,10 @@ struct LiveView: View {
         guard Incognito.remembers else { return }
         historyData = SearchHistory.encode(SearchHistory.adding(text, to: SearchHistory.decode(historyData)))
     }
-    var body: some View {
+    private var pages: some View {
         Group {
             if case let sources = store.liveSources, !sources.isEmpty {
-                ScrollView {
+                let scroll = ScrollView {
                     Group {
                         if trimmed.isEmpty {
                             VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
@@ -69,11 +70,17 @@ struct LiveView: View {
                         }
                     }.pageContainer()
                 }
-                .catalogSearchable(text: $query, prompt: L10n.text("Search live rooms and channels"))
-                #if !os(tvOS)
-                .searchFieldFocused($searchFocused)
-                #endif
-                .onSearchSubmit { remember(query); searchFocused = false }
+                Group {
+                    if embeddedInWatch {
+                        scroll
+                    } else {
+                        scroll.catalogSearchable(text: $query, prompt: L10n.text("Search live rooms and channels"))
+                            #if !os(tvOS)
+                            .searchFieldFocused($searchFocused)
+                            #endif
+                            .onSearchSubmit { remember(query); searchFocused = false }
+                    }
+                }
                 // Merge Channels Across Playlists reads the playlists while the viewer picks one.
                 .task { store.refreshLiveLineIndex() }
                 #if os(macOS)
@@ -102,13 +109,29 @@ struct LiveView: View {
                           action: AppSection.settings.title, actionSymbol: AppSection.settings.icon, perform: { store.section = .settings })
             }
         }
+    }
+
+    var body: some View {
+        Group {
+            #if os(iOS)
+            if embeddedInWatch {
+                VStack(spacing: 0) {
+                    inlineLiveControls
+                    pages
+                }
+            } else { pages }
+            #else
+            pages
+            #endif
+        }
         .screenBackdrop()
-        .tabTitle(L10n.text("Live TV"))
+        .tabTitle(embeddedInWatch ? "" : L10n.text("Live TV"))
         // Each time Live TV is opened: the first time its page shows, and on coming back to its tab later.
         .task { if !resumedOnAppear { resumedOnAppear = true; await resumeLastChannel() } }
         .onChange(of: store.section) { _, section in if section == .live { Task { await resumeLastChannel() } } }
         #if !os(tvOS)
         .toolbar {
+            if !embeddedInWatch {
             // Hiding a platform, bringing one back, and adding or removing a playlist (#601, #837).
             #if os(iOS)
             // Opens the playlists page Sources has, with its Add already up: no scrolling to its end (#10556).
@@ -128,6 +151,7 @@ struct LiveView: View {
                     Button(L10n.text("Edit")) { editing = true }.accessibilityIdentifier("live.edit")
                 }
             }
+            }
         }
         .sheet(isPresented: $editing) { LiveSourcesEditor(presented: true) }
         #if DEBUG
@@ -136,6 +160,42 @@ struct LiveView: View {
         #endif
         #endif
     }
+    #if os(iOS)
+    /// The live-only controls sit beneath the Watch type tabs (not in the primary tab bar).
+    private var inlineLiveControls: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(L10n.text("Search live rooms and channels"), text: $query)
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                    .onSubmit { remember(query); searchFocused = false }
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L10n.text("Clear"))
+                }
+            }
+            .padding(.horizontal, 12).frame(minHeight: 44)
+            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+            .disabled(store.liveSources.isEmpty)
+            RouteLink { LiveSourcesEditor(presented: false, adds: true) } label: { Image(systemName: "plus") }
+                .accessibilityLabel(L10n.text("Add Live Playlist"))
+                .accessibilityIdentifier("live.addPlaylist")
+            if !store.allLiveSources.isEmpty {
+                if !store.checkablePlaylists.isEmpty {
+                    RouteLink { LiveSourceCheckView() } label: { Image(systemName: "checklist") }
+                        .accessibilityLabel(L10n.text("Check Live Sources"))
+                        .accessibilityIdentifier("live.checkSources")
+                }
+                Button(L10n.text("Edit")) { editing = true }.accessibilityIdentifier("live.edit")
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .accessibilityIdentifier("watch.live.controls")
+    }
+    #endif
+
 }
 
 extension LiveView {

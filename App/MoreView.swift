@@ -11,10 +11,14 @@ struct PhoneTabs: Equatable {
     static let ipadMoreOrderKey = "customIPadMoreOrder.v1"
     @MainActor static var usesGroupedIPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
-    /// iPad uses the same four main destinations and grouped More as the phone. An old sidebar order
-    /// cannot promote library or Settings pages into the top bar. The More order is editable independently.
+    /// iPad combines VOD and live under Watch. Neither a saved order nor More can expose a separate live tab.
+    /// Old visibility flags hide the combined page only if both were hidden.
     static func groupedIPad(moreOrder: String, hiding hidden: [AppSection] = []) -> PhoneTabs {
-        let primary = Self.standard.bar.filter { !hidden.contains($0) }
+        let primary = Self.standard.bar.filter { item in
+            if item == .live { return false }
+            if item == .home { return !hidden.contains(.home) || !hidden.contains(.live) }
+            return !hidden.contains(item)
+        }
         let ordered = moreOrder.split(separator: ",").compactMap { AppSection(rawValue: String($0)) }
         var more: [AppSection] = []
         for item in ordered + Self.standard.more where Self.standard.more.contains(item) && !more.contains(item) {

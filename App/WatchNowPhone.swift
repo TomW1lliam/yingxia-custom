@@ -13,6 +13,7 @@ struct WatchNowPhonePage: View {
     private var openSection = SectionOpener()
     let config: Subscription
     let sections: Set<HomeSection>
+    var embeddedInWatch = false
     @State private var hero = WatchNowHeroState()
     /// Scrolled past the hero: the bar is over the app's own background again.
     @State private var pastHero = false
@@ -93,14 +94,14 @@ struct WatchNowPhonePage: View {
         .navigationTitle("")
         #else
         // Over the hero the page has no title, as Discover; without one it keeps its name.
-        .navigationTitle(showHero ? "" : L10n.text("Watch Now"))
+        .navigationTitle(showHero || embeddedInWatch ? "" : AppSection.home.title)
         #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(showHero ? .hidden : .automatic, for: .navigationBar)
+        .toolbarBackground(showHero && !embeddedInWatch ? .hidden : .automatic, for: .navigationBar)
         .opaqueTabBar()
-        .barsColorScheme(!showHero || !usesPosterTint ? nil : hero.paint?.isDark == false ? .light : .dark)
+        .barsColorScheme(!showHero || !usesPosterTint || embeddedInWatch ? nil : hero.paint?.isDark == false ? .light : .dark)
         #endif
         .toolbar {
             // Quick search from Watch Now (#2830): the capsule's magnifier opens Global Search, whose
@@ -120,7 +121,7 @@ struct WatchNowPhonePage: View {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     // Through `openRoute`: a link inside a toolbar's menu has no stack to push onto.
-                    Button(L10n.text("Edit Watch Now"), menuIcon: "slider.horizontal.3") {
+                    Button(embeddedInWatch ? WatchNavigationLabels.editOnDemand : L10n.text("Edit Watch Now"), menuIcon: "slider.horizontal.3") {
                         openRoute?(Route(page: WatchNowEditor.self) { AnyView(WatchNowEditor()) })
                     }
                     .accessibilityIdentifier("home.editToolbar")
@@ -136,7 +137,7 @@ struct WatchNowPhonePage: View {
                 .accessibilityIdentifier("home.more")
             }
         }
-        .ignoresSafeArea(edges: showHero ? .top : [])
+        .ignoresSafeArea(edges: showHero && !embeddedInWatch ? .top : [])
         #if os(macOS)
         .heroUnderToolbar(showHero && !pastHero, scheme: usesPosterTint ? hero.paint.map { $0.isDark ? .dark : .light } : systemScheme)
         #endif
@@ -203,7 +204,7 @@ struct WatchNowPhonePage: View {
                         .contextMenu { jumpMenu(in: section, jump: jump) }
                 }
             }
-        case .recommendations: RecommendationsView(config: config, rails: true)
+        case .recommendations: RecommendationsView(config: config, rails: true, groupedWatch: embeddedInWatch)
             .contextMenu { jumpMenu(in: section, jump: jump) }
         case .favorites:
             if !store.homeFavorites.isEmpty {
