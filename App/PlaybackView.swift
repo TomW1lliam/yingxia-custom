@@ -22,6 +22,10 @@ import CoreAudio
     @ObservationIgnored private var failedEngines: Set<PlayerEngine> = []
     /// The playback generation whose failed repackaging already got one automatic reopen (#10532).
     @ObservationIgnored private var remuxReopened: UUID?
+    /// One-shot mpv fallback after AVPlayer's reopenings keep stalling on a relayed drive stream (#10532 follow-up).
+    @ObservationIgnored private var silentStallMPVFallback = SilentStallMPVFallback()
+    /// The engine preference for this episode: an Automatic fallback does not change the user's setting.
+    private var engineChoice: PlayerEngine { silentStallMPVFallback.tried ? .mpv : PlayerEngine.effective }
     /// mpv plays this file only because Player Engine is set to mpv: AVPlayer would show it as it is.
     @ObservationIgnored private var mpvByChoice = false
     /// Automatic plays this file in AetherEngine for its Dolby Vision 7 FEL (`DolbyVisionFEL.playsInAether`).
@@ -677,6 +681,9 @@ import CoreAudio
         let channel: Channel
         let item: AVPlayerItem
         let prepared: Prepared
+        /// The stream the item plays: `prepared`'s, or the one of the remembered quality (`quality`).
+        let url: URL
+        let quality: Int?
     }
     private var upcoming: Upcoming?
     private var upcomingTask: Task<Void, Never>?
@@ -1635,8 +1642,11 @@ import CoreAudio
         guard current.isFinite, let delay = dropRecovery.delayAfterStall(position: current) else {
             Diagnostics.shared.record(.warning, "player", "stalled host=\(host) next to no bytes for \(Int(SilentStall.limit))s; reopened \(dropRecovery.attempts) times already")
             // The reopenings are used up: if another line exists, try it rather than sitting on the slow one.
-            // Only after the reopenings are exhausted, never on the first stall.
+            // Only after the reopenings are exhausted, never on the first stall. With a single line left, a relayed
+            // drive stream that AVPlayer reads one small Range at a time gets one reopen through the full-file
+            // repackager in mpv, which does not write the user's Player Engine setting (#10532 follow-up).
             if tryNextLine(after: nil) { return true }
+            if tryMPVAfterSilentStalls(channel: channel, url: url, relay: relay) { return true }
             return false
         }
         reopenedAfterDrop = true; retrying(via: "stall")
@@ -1666,6 +1676,24 @@ import CoreAudio
     /// the rescue's. A plugin's server isn't one: it relays another.
     private func servesItself(_ url: URL) -> Bool {
         Remux.isRemuxed(url) || LocalMediaServer.shared.serves(url) || proxy?.serves(url) == true || PlaybackRescue.owns(url)
+    }
+
+    /// After every AVPlayer reopening stalled and no other line is available, reopen a relayed drive stream once in mpv.
+    /// `prepare` then reads the whole file through the repackager instead of waiting on AVPlayer's small Range reads;
+    /// mpv seeks locally from then on. Automatic only: an explicit engine choice is left alone.
+    private func tryMPVAfterSilentStalls(channel: Channel, url: URL, relay: Bool) -> Bool {
+        guard silentStallMPVFallback.claim(
+            automatic: PlayerEngine.effective == .automatic,
+            mpvEnabled: MPVPlayback.enabled,
+            isLive: isLive,
+            savedDownload: savedDownload,
+            hasReplay: channel.replay != nil,
+            isRelay: relay
+        ) else { return false }
+        Diagnostics.shared.record(.warning, "player", "silent stall; reopening once in mpv host=\(transfer.host ?? url.host() ?? "-")")
+        note(L10n.text("The connection dropped. Reconnecting"))
+        reopenInPlace(channel)
+        return true
     }
 
     /// AVPlayer can go on waiting in the middle of an episode with ten seconds and more loaded, on a link that only just
@@ -2159,7 +2187,12 @@ import CoreAudio
     }
     #endif
     /// A new generation is a new play: any sound held for the last one's picture comes back (#3582).
-    private var generation = UUID() { didSet { releaseSound() } }
+    private var generation = UUID() {
+        didSet {
+            releaseSound()
+            silentStallMPVFallback.reset()
+        }
+    }
     init() {
         let player = SwapSafePlayer()
         #if !os(macOS)
@@ -4757,7 +4790,7 @@ extension PlaybackSession {
             let source = address.scheme == CENCStreams.scheme ? await CENCStreams.remuxSource(for: address) : await mp4Source(address, channel: channel)
             if let source {
                 if Task.isCancelled { await source.close(); throw CancellationError() }
-                Diagnostics.shared.record(.info, "player", "mp4 repackaged for engine=\(PlayerEngine.effective.rawValue) host=\(address.host() ?? "-")")
+                Diagnostics.shared.record(.info, "player", "mp4 repackaged for engine=\(engineChoice.rawValue) host=\(address.host() ?? "-")")
                 if let url = try await Self.remux(source, channel: channel) {
                     (source as? SharedRemuxSource)?.adopt()
                     prepared.url = url
@@ -4982,11 +5015,14 @@ extension PlaybackSession {
                   !prepared.matroska, !prepared.pluginProxy, self.player.currentItem === item else {
                 return Self.release(next, prepared)
             }
-            let queued = self.makeItem(next, url: prepared.url)
+            // In the quality the viewer last picked, as `applyRememberedQuality` would choose it.
+            let picked = PreferredQuality.label.flatMap { label in DashStreams.qualities(for: prepared.url).first { $0.label == label } }
+            let address = picked?.url ?? prepared.url
+            let queued = self.makeItem(next, url: address)
             guard self.player.canInsert(queued, after: item) else { return Self.release(next, prepared) }
             self.player.insert(queued, after: item)
             self.player.actionAtItemEnd = SleepTimer.shared.endsWithItem || self.sleepFadeRevision != nil ? .pause : .advance
-            self.upcoming = Upcoming(channel: next, item: queued, prepared: prepared)
+            self.upcoming = Upcoming(channel: next, item: queued, prepared: prepared, url: address, quality: picked?.id)
             Diagnostics.shared.record(.info, "player", "upcoming queued name=\(next.name) left=\(Int(length - item.currentTime().seconds))s")
             // The next episode starts past its intro when that is skipped, rather than jumping there once it plays.
             let intro = next.skipScope.map { EpisodeSkipSettings.load(scope: $0, defaults: self.skipDefaults) }
@@ -5122,15 +5158,18 @@ extension PlaybackSession {
         playing = channel; automatic = upcoming.prepared.url
         externalSubtitles.begin(channel, playing: upcoming.prepared.url)
         loadPartExtras(channel, generation: activeGeneration)
-        player.allowsExternalPlayback = Self.allowsExternalPlayback(upcoming.prepared.url, relayed: false)
+        player.allowsExternalPlayback = Self.allowsExternalPlayback(upcoming.url, relayed: false)
+        // The queued item is in the remembered quality already. Chosen here, that quality replaced the item in the player
+        // while the session went on to watch the queued one: the wait's words stayed over the playing picture, and the
+        // episode's place was never saved (#10975).
         qualities = DashStreams.qualities(for: upcoming.prepared.url)
-        applyRememberedQuality()
-        watch(upcoming.item, channel: channel, url: upcoming.prepared.url, generation: activeGeneration)
+        quality = upcoming.quality
+        watch(upcoming.item, channel: channel, url: upcoming.url, generation: activeGeneration)
         #if os(iOS)
         airPlayRelay?.cancel(); airPlayRelay = nil
         airPlayRestore?.cancel(); airPlayRestore = nil; airPlayRestoreID = nil
         wasOnAirPlay = Self.airPlayRoute; restoreAfterAirPlay = false
-        attached = (channel, upcoming.prepared.url, activeGeneration); relayedForAirPlay = nil
+        attached = (channel, upcoming.url, activeGeneration); relayedForAirPlay = nil
         followAirPlay()
         #endif
         if DanmakuSource.has(channel.url) {
@@ -5823,7 +5862,7 @@ extension PlaybackSession {
     /// open itself too (#7119). Not live TV or a replay: reopening them, renewing their addresses and the replay's seeks
     /// work on AVPlayer's item, and their HLS adapter serves AVPlayer.
     private func engineReadsDirectly(_ channel: Channel) -> Bool {
-        MPVPlayback.enabled && PlayerEngine.effective.readsDirectly(failed: failedEngines) && !isLive && channel.replay == nil
+        MPVPlayback.enabled && engineChoice.readsDirectly(failed: failedEngines) && !isLive && channel.replay == nil
     }
 
     /// Whether mpv and AetherEngine can read the HLS stream at `url` themselves: one the app serves on this device's
@@ -5838,7 +5877,7 @@ extension PlaybackSession {
     fileprivate func startMPVIfConverting(_ channel: Channel, url: URL, generation active: UUID, refusedFile: Bool = false) -> Bool {
         let file = Remux.isRemuxed(url) && !Remux.isSegmented(url)
         // An AV1 picture AVPlayer can't show here: AetherEngine plays it, also with AVPlayer picked (#8060).
-        let av1 = file && AV1Playback.playsInAether(unplayable: Remux.convertsAV1Picture(url), engine: PlayerEngine.effective,
+        let av1 = file && AV1Playback.playsInAether(unplayable: Remux.convertsAV1Picture(url), engine: engineChoice,
                                                     aetherRuns: AetherEngineLoader.isAvailable, failed: failedEngines)
         guard MPVPlayback.enabled || av1 else { return false }
         let input: MPVPlayback.Input, engine: PlayerEngine
@@ -5847,15 +5886,16 @@ extension PlaybackSession {
             // Read before the hand-off, which forgets the file: what the tags say of its Dolby Vision, whichever engine plays.
             vision = Remux.dolbyVisionSource(url)
             // Dolby Vision 7 with a full enhancement layer: Automatic plays it in AetherEngine, which composes both layers.
-            fel = DolbyVisionFEL.playsInAether(vision, engine: PlayerEngine.effective, isOn: DolbyVisionFEL.composes(),
+            fel = DolbyVisionFEL.playsInAether(vision, engine: engineChoice, isOn: DolbyVisionFEL.composes(),
                                                aetherRuns: AetherEngineLoader.isAvailable, failed: failedEngines)
             converts = Remux.convertsHDRPicture(url)
-            objects = ObjectAudio.playsInAether(Remux.hasLosslessObjects(url), engine: PlayerEngine.effective, isOn: ObjectAudio.isOn(),
+            objects = ObjectAudio.playsInAether(Remux.hasLosslessObjects(url), engine: engineChoice, isOn: ObjectAudio.isOn(),
                                                 aetherRuns: AetherEngineLoader.isAvailable, convertsPicture: converts, failed: failedEngines)
-            guard let chosen = fel || av1 || objects ? .aether : PlayerEngine.effective.engine(after: failedEngines) else { return false }
+            guard let chosen = fel || av1 || objects ? .aether : engineChoice.engine(after: failedEngines) else { return false }
             // Dolby Vision 5 in an engine that would show it green and purple stays with AVPlayer, whatever is picked.
             if !refusedFile, vision?.showsColors(in: chosen) == false { return false }
-            guard MPVPlayback.forced || converts || fel || av1 || objects || refusedFile, let source = Remux.handOff(url) else { return false }
+            guard MPVPlayback.forced || [.mpv, .aether].contains(engineChoice) || converts || fel || av1 || objects || refusedFile,
+                  let source = Remux.handOff(url) else { return false }
             if refusedFile {
                 retrying(via: "container-mpv")
                 detachItem(); observation = nil
@@ -5866,7 +5906,7 @@ extension PlaybackSession {
             // the playlist on its single-file path ("probe failed (HLS playlist supplied to the VOD loopback path)"), played
             // ten seconds of a film and stopped there, and the stopped engine took no seek (owner, 12-22). AVPlayer reads it.
             guard engineReadsDirectly(channel), engineReadsStream(url, channel: channel),
-                  let chosen = PlayerEngine.effective.engine(after: failedEngines), chosen != .aether else { return false }
+                  let chosen = engineChoice.engine(after: failedEngines), chosen != .aether else { return false }
             engine = chosen; input = .stream(url)
         }
         mpvByChoice = !converts && !fel && !av1 && !objects && !refusedFile
@@ -6126,6 +6166,7 @@ extension PlaybackSession {
     /// again in it from where it is.
     func switchEngine(to engine: PlayerEngine) {
         guard engine != PlayerEngine.current else { return }
+        silentStallMPVFallback.reset()
         PlayerEngine.current = engine
         guard let channel = playing else { return }
         guard changesEngine(to: engine) else {
@@ -6142,7 +6183,7 @@ extension PlaybackSession {
         reopenInPlace(channel) { [weak self] in
             // AVPlayer opened it again after all: `prepare` found nothing mpv or AetherEngine reads (a DASH stream,
             // an address that sends no playlist and no MP4).
-            guard let self, self.mpv == nil, self.item != nil, PlayerEngine.effective.readsDirectly(failed: []) else { return }
+            guard let self, self.mpv == nil, self.item != nil, self.engineChoice.readsDirectly(failed: []) else { return }
             self.noticeEngineKept(engine)
         }
     }
@@ -6213,7 +6254,7 @@ extension PlaybackSession {
         guard let url = automatic else { return false }
         guard Remux.isRemuxed(url), !Remux.isSegmented(url) else {
             guard let channel = playing, url.scheme != DashStreams.scheme else { return false }
-            return PlayerEngine.effective.readsDirectly(failed: []) && MPVPlayback.enabled && !isLive && channel.replay == nil
+            return engineChoice.readsDirectly(failed: []) && MPVPlayback.enabled && !isLive && channel.replay == nil
         }
         switch engine {
         case .avPlayer: return false
@@ -6239,7 +6280,7 @@ extension PlaybackSession {
         let engine = failed ?? mpv?.engine ?? .mpv
         stopMPV()
         if !keepsEngine { failedEngines.insert(engine) }
-        let next = MPVPlayback.enabled ? PlayerEngine.effective.engine(after: failedEngines) : nil
+        let next = MPVPlayback.enabled ? engineChoice.engine(after: failedEngines) : nil
         retrying(via: "\(engine.rawValue)-\(next?.rawValue ?? "av")")
         Diagnostics.shared.record(.warning, "player", "\(engine.rawValue) failed, playing with \(next?.rawValue ?? "avplayer"): \(reason)")
         if let resume { pendingResume = resume }
