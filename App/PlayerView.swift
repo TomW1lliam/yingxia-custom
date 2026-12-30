@@ -102,6 +102,22 @@ private struct PictureFrame: SwiftUI.Layout {
     }
 }
 
+/// Makes its value when it is first asked for. SwiftUI runs a view's `init` on every redraw of the page around it and
+/// keeps only the first `@State` value: a player made there was built and thrown away each time, on the main thread.
+@MainActor private final class MadeOnce<Value> {
+    private var make: (() -> Value)?
+    private var made: Value?
+
+    init(_ make: @escaping () -> Value) { self.make = make }
+
+    var value: Value {
+        if let made { return made }
+        let value = make!()
+        made = value; make = nil
+        return value
+    }
+}
+
 struct PlaybackView: View {
     let channel: Channel
     #if os(iOS)
@@ -111,8 +127,10 @@ struct PlaybackView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(Store.self) private var store
     #if os(iOS)
-    @State private var session: PlaybackSession
-    @State private var pip: PictureInPicture
+    @State private var madeSession: MadeOnce<PlaybackSession>
+    @State private var madePip: MadeOnce<PictureInPicture>
+    private var session: PlaybackSession { madeSession.value }
+    private var pip: PictureInPicture { madePip.value }
     @State private var downloadPortraitTransition = DownloadPortraitPlayback.Transition()
 
     /// A video still playing in Picture in Picture after its player closed, or handed off across an iPhone Duo fold
@@ -122,20 +140,22 @@ struct PlaybackView: View {
         self.watch = watch
         let parked = FloatingPlayback.shared.parked(for: channel)
         let handedOff = parked == nil ? PlaybackHandoff.shared.peek(for: channel) : nil
-        _session = State(initialValue: parked?.session ?? handedOff?.session ?? PlaybackSession())
-        _pip = State(initialValue: parked?.pip ?? handedOff?.pip ?? PictureInPicture())
+        _madeSession = State(initialValue: MadeOnce { parked?.session ?? handedOff?.session ?? PlaybackSession() })
+        _madePip = State(initialValue: MadeOnce { parked?.pip ?? handedOff?.pip ?? PictureInPicture() })
     }
     #elseif os(tvOS)
-    @State private var session: PlaybackSession
+    @State private var madeSession: MadeOnce<PlaybackSession>
+    private var session: PlaybackSession { madeSession.value }
 
     /// Reclaims a tvOS session still playing in Picture in Picture when returning to the player screen.
     init(channel: Channel) {
         self.channel = channel
         let parked = TVFloatingPlayback.shared.parked(for: channel)
-        _session = State(initialValue: parked?.session ?? PlaybackSession())
+        _madeSession = State(initialValue: MadeOnce { parked?.session ?? PlaybackSession() })
     }
     #else
-    @State private var session = PlaybackSession()
+    @State private var madeSession = MadeOnce { PlaybackSession() }
+    private var session: PlaybackSession { madeSession.value }
     #if os(macOS)
     @State private var macRemote = MacNowPlaying()
     #endif
@@ -5233,22 +5253,34 @@ struct PlayerTitleLogo: View {
             }
         }
         .allowsHitTesting(false)
-        .task(id: store.catalog(for: channel)?.video.id) {
+        .task(id: store.catalog(for: channel)?.video.id ?? savedKey) {
             keptLogo = nil
             // A fresh lookup for each video: the last one's match stayed (its phase kept a new lookup from running,
             // and a video without a catalog or a match left it alone), so the player showed the logo of something
             // played before (#8245).
             tmdb = TMDBLookup()
+            if store.catalog(for: channel) == nil, let savedKey, TMDBMatch.enabled {
+                // A saved episode has no catalog, and lost its title here (#10881): what its page found is on this device.
+                if !(await tmdb.prepare(key: savedKey)) { keptLogo = await TMDBMatchStore.shared.kept(for: savedKey)?.details?.logo }
+                return
+            }
             guard let catalog = store.catalog(for: channel), TMDBLookup.applies(to: catalog.client.site) else { return }
             let key = TMDBMatchStore.key(source: catalog.client.site.key, video: catalog.video.id)
             guard !(await tmdb.prepare(key: key)) else { return }
-            if let kept = await TMDBMatchStore.shared.kept(for: key) { keptLogo = kept.details?.logo; return }
+            // One without a logo is asked for again, as the title's page would.
+            if let logo = await TMDBMatchStore.shared.kept(for: key)?.details?.logo { keptLogo = logo; return }
             let site = catalog.client.site
             let request = TMDBMatch.Request(video: catalog.video, listVideo: catalog.video,
                                             source: TMDBMatch.SourceRef(key: site.key, name: site.name))
             guard !TMDBMatch.labeledNotOnTMDB(request) else { return }
             await tmdb.run(key: key, request: request)
         }
+    }
+
+    /// Where the match of a saved episode's title is kept (`DownloadShow.tmdbKey`).
+    private var savedKey: String? {
+        guard channel.url.scheme == DownloadLibrary.scheme, let item = channel.url.host().flatMap(DownloadLibrary.shared.item(id:)) else { return nil }
+        return TMDBMatchStore.key(source: item.source.siteKey, video: item.source.videoID)
     }
 
     /// Wide logos fill the width, tall ones the height.
@@ -5753,7 +5785,7 @@ struct PlayerChaptersView: View {
 
     /// HEIF in the frame's own color space: 10 bits for HDR (PQ or HLG), else 8. JPEG where HEIF can't be written.
     nonisolated private static func encode(_ buffer: CVPixelBuffer) -> (data: Data, type: String)? {
-        let image = CIImage(cvPixelBuffer: buffer)
+        let image = DolbyVisionFrames(dimension: 64).image(buffer) ?? CIImage(cvPixelBuffer: buffer)
         let context = CIContext()
         let transfer = CVBufferCopyAttachment(buffer, kCVImageBufferTransferFunctionKey, nil) as? String
         let hdr: CFString? = transfer == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String ? CGColorSpace.itur_2100_PQ
