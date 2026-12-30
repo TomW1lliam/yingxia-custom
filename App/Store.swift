@@ -376,6 +376,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         didSet {
             if oldValue == .search, section != .search { sectionBeforeSearch = nil }
             if section != oldValue { ScreenTrail.section(section); previousSection = oldValue }
+            noteOpenedPage(section)
         }
     }
     /// The section before `section`: where one with no tab opens (`RootView.opensOverPage`).
@@ -402,11 +403,41 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     /// Stored, so the Settings picker shows a new choice at once (a value read from UserDefaults isn't observed).
     var launchSection: AppSection? {
         didSet {
+            // Choosing a page, here or through the assistant, ends opening on the last one.
+            if launchSection != nil, launchesOnLastPage { launchesOnLastPage = false }
             // RSS moved into Sources: a launch page set to it (or the assistant setting it) opens on Sources.
             if launchSection == .rss { launchSection = .sites }
             if let value = launchSection { defaults.set(value.rawValue, forKey: "launchSection") }
+            else if launchesOnLastPage { defaults.set(LastOpenedPage.value, forKey: "launchSection") }
             else { defaults.removeObject(forKey: "launchSection") }
         }
+    }
+    /// Whether Launch Page is the page last opened (#10550). `launchSection` is nil then.
+    private(set) var launchesOnLastPage = false
+    /// The page read as the profile opened, so `openingSection` holds still while the viewer moves about.
+    private var openedOnLastPage: AppSection?
+    /// What Launch Page asks for now.
+    private var chosenLaunchSection: AppSection? { launchesOnLastPage ? openedOnLastPage : launchSection }
+    func launchOnLastPage() {
+        openedOnLastPage = lastOpenablePage ?? openingSection
+        launchesOnLastPage = true
+        launchSection = nil
+        if let page = openedOnLastPage { LastOpenedPage.remember(page.rawValue, in: defaults) }
+    }
+    private func loadLaunchSection() {
+        launchesOnLastPage = LastOpenedPage.isChosen(defaults)
+        openedOnLastPage = LastOpenedPage.page(in: defaults).flatMap(AppSection.init(rawValue:))
+        if launchesOnLastPage { lastOpenablePage = openedOnLastPage }
+        // While the last page is chosen this reads as nil, and `launchSection` keeps the choice.
+        launchSection = Self.savedLaunchSection(defaults.string(forKey: "launchSection"))
+    }
+    /// The latest section worth coming back to: Settings, where this is chosen, and Search are passed over.
+    @ObservationIgnored private var lastOpenablePage: AppSection?
+    /// Notes a section the viewer is on, in its tab or inside More.
+    func noteOpenedPage(_ page: AppSection) {
+        guard AppSection.launchChoices.contains(page) else { return }
+        lastOpenablePage = page
+        if launchesOnLastPage { LastOpenedPage.remember(page.rawValue, in: defaults) }
     }
     /// The open profile's optional launch recommendation. This is separate from the last source the viewer picked.
     var launchRecommendationSourceID: String? {
@@ -447,13 +478,13 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         // Nor one switched off in Settings › Sidebar: then Watch Now, or the sidebar's first section without it.
         // Holidays joins the sidebar only while one lasts, so it is in `shown` only then (#9639).
         let shown = Festivals.shared.placing(sidebarLayout.shown(hiding: hiddenSections))
-        return launchSection.flatMap { shown.contains($0) ? $0 : nil } ?? (shown.contains(.home) ? .home : shown.first ?? .settings)
+        return chosenLaunchSection.flatMap { shown.contains($0) ? $0 : nil } ?? (shown.contains(.home) ? .home : shown.first ?? .settings)
         #else
         // Nor one switched off in Hide or Show Sections (#8740): then the first browsable section still shown —
         // Watch Now, as before, unless it is hidden too — and Settings when every one of them is, as on Apple TV.
         // Holidays chosen as the launch page opens only while a holiday's page is in the tabs; outside one, or with
         // Holiday Page putting it on Watch Now or off, Watch Now opens instead (#9639).
-        if let launch = launchSection, !hiddenSections.contains(launch), launch != .festival || Festivals.shared.tab != nil { return launch }
+        if let launch = chosenLaunchSection, !hiddenSections.contains(launch), launch != .festival || Festivals.shared.tab != nil { return launch }
         return AppSection.launchChoices.first { !hiddenSections.contains($0) && ($0 != .festival || Festivals.shared.tab != nil) } ?? .settings
         #endif
     }
@@ -553,6 +584,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     /// read them many times while drawing one frame, and each read walked every history entry against every source.
     /// Not observed, like the rows above: a write here would draw every reader again.
     @ObservationIgnored private var visibleHistoryCache: (stamp: VisibleStamp, entries: [PlaybackHistoryEntry])?
+    @ObservationIgnored private var unmergedHistoryCache: (stamp: VisibleStamp, entries: [PlaybackHistoryEntry])?
     @ObservationIgnored private var visibleFavoritesCache: (stamp: VisibleStamp, items: [FavoriteItem])?
     /// The subscription's sources as `origin|sourceKey`, with the revision they were read at: the history entries and
     /// favorites that name a source are looked up in it, instead of walking every source for each of them.
@@ -604,6 +636,18 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         visibleHistoryCache = (stamp, entries)
         return entries
     }
+    /// `visibleHistory` with every show still under each source it was watched on, for looking at one source (#10816).
+    var unmergedHistory: [PlaybackHistoryEntry] {
+        guard mergesHistorySources else { return visibleHistory }
+        let stamp = VisibleStamp(history: playbackHistory.revision, favorites: favorites.revision,
+                                 hidden: hiddenSources.revision, historyHidden: hiddenHistorySources.revision,
+                                 subscription: subscriptionRevision, mergesSources: false)
+        if let cached = unmergedHistoryCache, cached.stamp == stamp { return cached.entries }
+        let entries = playbackHistory.visibleEntries(hiding: hiddenSources, excludingHistory: hiddenHistorySources,
+                                                     opens: historyLineOpens)
+        unmergedHistoryCache = (stamp, entries)
+        return entries
+    }
     /// Whether a history line's source is on this device: a title shows under the address this device's subscription
     /// has, when it is watched under two (#2064), and a show watched on two sources under the one that's here (#5069).
     private var historyLineOpens: (PlaybackHistoryContext) -> Bool {
@@ -626,11 +670,12 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             HistorySourceMerging.set(newValue, in: playbackDefaults); historyMergingRevision &+= 1
         }
     }
+    // `folded: false` leaves the other sources' lines, for a page narrowed to one source.
     /// Removes these history lines, and with each the lines it stood for: the title's copies under other addresses
     /// (`PlaybackHistory.remove`) and, while shows are merged, the other sources' lines folded into it, so none of them
     /// shows in its place. `since` keeps the folded lines watched before then, for Clear Recent History.
-    func removeHistory(_ ids: Set<String>, since: Date? = nil) {
-        guard mergesHistorySources else { playbackHistory.remove(ids); return }
+    func removeHistory(_ ids: Set<String>, since: Date? = nil, folded: Bool = true) {
+        guard mergesHistorySources, folded else { playbackHistory.remove(ids); return }
         let lines = playbackHistory.visibleEntries(hiding: hiddenSources, excludingHistory: hiddenHistorySources,
                                                    opens: historyLineOpens)
         playbackHistory.remove(PlaybackHistory.foldedCopies(of: ids, in: lines, since: since))
@@ -765,6 +810,9 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         }
         // A saved launch page beats Watch Now; QA's forced section still overrides it later.
         launchSection = Self.savedLaunchSection(library.defaults.string(forKey: "launchSection"))
+        launchesOnLastPage = LastOpenedPage.isChosen(library.defaults)
+        openedOnLastPage = LastOpenedPage.page(in: library.defaults).flatMap(AppSection.init(rawValue:))
+        lastOpenablePage = openedOnLastPage
         launchRecommendationSourceID = library.defaults.string(forKey: RecommendationSource.launchKey)
         sourceCheck = SourceCheck(defaults: library.defaults)
         pinnedSources = PinnedSources(defaults: library.playback)
@@ -985,9 +1033,9 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         // The new lists' revisions can match the old ones', so the cached rows go by hand.
         rememberSiteLists("")
         // The same goes for the history and favorites lists, worked out from these instances.
-        visibleHistoryCache = nil; visibleFavoritesCache = nil; presentSources = nil
+        visibleHistoryCache = nil; unmergedHistoryCache = nil; visibleFavoritesCache = nil; presentSources = nil
         loadSubscriptions(resetting: true)
-        launchSection = Self.savedLaunchSection(defaults.string(forKey: "launchSection"))
+        loadLaunchSection()
         launchRecommendationSourceID = defaults.string(forKey: RecommendationSource.launchKey)
         section = openingSection
         prepareLaunchRecommendation()
@@ -2404,7 +2452,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
                 precacheCapMegabytes = StreamPrecache.capMegabytes(defaults)
                 precacheProgress = defaults.object(forKey: "precacheNextProgress") == nil ? StreamPrecache.defaultProgress : min(95, max(10, defaults.integer(forKey: "precacheNextProgress")))
                 guideAddresses = defaults.dictionary(forKey: "liveGuideAddresses") as? [String: String] ?? [:]
-                launchSection = Self.savedLaunchSection(defaults.string(forKey: "launchSection"))
+                loadLaunchSection()
                 launchRecommendationSourceID = defaults.string(forKey: RecommendationSource.launchKey)
             } else {
                 let library = storedLibrary(target)
@@ -3312,9 +3360,13 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     func resumeHistory(_ entry: PlaybackHistoryEntry) async {
         resumingHistoryID = entry.id
         defer { if resumingHistoryID == entry.id, !Task.isCancelled { resumingHistoryID = nil } }
+        // Played into the credits counts as finished here too (#10620), with this title's marked
+        // outro where it has one: Continue goes on to the next episode instead of the credit roll.
+        let skip = EpisodeSkipSettings.load(scope: entry.id, defaults: playbackDefaults)
+        let finished = entry.finished(outro: skip)
         // A source may have disappeared since this online row was saved; a matching complete download still resumes locally.
         // Not a finished episode: that one goes on to the next episode, which the source has to list.
-        if !entry.completed, let saved = DownloadLibrary.shared.completedItem(for: entry.context) {
+        if !finished, let saved = DownloadLibrary.shared.completedItem(for: entry.context) {
             playing = savedChannel(saved)
             return
         }
@@ -3335,7 +3387,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         let site = client.site
         // An episode saved on this device plays from it, where it stopped, with no request to the source (#960).
         let savedEpisode = Episode(id: entry.context.episodeID, name: entry.context.episodeName, address: "", flag: entry.context.episodeFlag)
-        if !entry.completed, let saved = DownloadLibrary.shared.item(for: DownloadSource(site: site, videoID: entry.context.videoID, episode: savedEpisode)),
+        if !finished, let saved = DownloadLibrary.shared.item(for: DownloadSource(site: site, videoID: entry.context.videoID, episode: savedEpisode)),
            saved.status == .completed {
             playing = savedChannel(saved)
             return
@@ -3355,7 +3407,10 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
                 try Task.checkCancellation()
                 video = try await client.detail(entry.context.videoID)
             }
-            guard var episode = cached ?? entry.context.resumeEpisode(inFreshDetail: video.episodes) else {
+            // A finished episode goes on to the next one on its line; the line's last, or one the
+            // details no longer list, falls back to the saved episode from its start, as before.
+            let next = finished ? entry.continuation(in: video.episodes, outro: skip) : nil
+            guard var episode = next ?? cached ?? entry.context.resumeEpisode(inFreshDetail: video.episodes) else {
                 missing = entry.context.missingEpisodeReason(in: video.episodes)
                 // Which episode it was and how far in: the record is dropped here, so the message is all that is left
                 // of it, and "an episode" alone left the viewer guessing which one to look for (#5464).
@@ -3400,7 +3455,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             guard !Task.isCancelled, playing == previousPlayback, subscription?.origin == config.origin else { return }
             // A source whose details carry no poster keeps the one saved with the entry.
             playing = catalogChannel(channel, video: video.keepingPoster(entry.context.poster, headers: entry.context.posterHeaders),
-                                     episode: episode, client: client, resumePosition: entry.resumePosition)
+                                     episode: episode, client: client, resumePosition: finished ? 0 : entry.resumePosition)
         } catch {
             guard !(error is CancellationError), !Task.isCancelled else { return }
             // A source whose titles last only as long as its plugin runs (#3938) answers nothing for the saved one after
@@ -3409,7 +3464,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
                 guard !Task.isCancelled, playing == previousPlayback, subscription?.origin == config.origin else { return }
                 Diagnostics.shared.record(.info, "catalog", "resume source=\(entry.context.sourceKey) found again by search")
                 playing = catalogChannel(found.channel, video: found.video.keepingPoster(entry.context.poster, headers: entry.context.posterHeaders),
-                                         episode: found.episode, client: client, resumePosition: entry.resumePosition)
+                                         episode: found.episode, client: client, resumePosition: finished ? 0 : entry.resumePosition)
                 return
             }
             guard !Task.isCancelled else { return }
