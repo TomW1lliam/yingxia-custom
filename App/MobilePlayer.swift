@@ -313,7 +313,7 @@ struct MobilePlayerView: View {
         // Boxed: unoptimized, each modifier below kept its own copy of the whole ZStack on the stack (512 KB), and with
         // the controls under it a Debug build ran past the iPhone main thread's 1 MB as playback started (12-02).
         return AnyView(ZStack {
-            PlayerLayerView(player: session.player, gravity: picture.gravity, pip: pip) { session.setDisplayReady($0) }
+            PlayerLayerView(player: session.player, gravity: picture.gravity, zoomed: resting != nil, pip: pip) { session.setDisplayReady($0) }
                 .pictureFrame(picture)
                 .pictureZoom(resting).playerBleed(!inline)
                 // Picture in Picture shows only the player's layer, so AVPlayer draws the subtitles there and the
@@ -2018,7 +2018,6 @@ struct MobilePlayerView: View {
         actions.guide = { showsGuide = true }
         actions.backToLive = { if let live = store.liveChannel(for: channel) { store.playing = live } }
         actions.unmute = { session.player.isMuted = false }
-        actions.danmaku = { showsDanmaku.toggle() }
         actions.danmakuMenu = danmakuMenu
         actions.subtitles = { openPanel(.subtitles) }
         actions.rotate = { decidedCacheOrientation = true; PlayerOrientation.set(landscape: verticalSizeClass != .compact) }
@@ -2074,7 +2073,7 @@ struct MobilePlayerView: View {
         return elements
     }
 
-    /// The danmaku button's menu when held (`danmakuItems` is the same for the controls drawn in SwiftUI).
+    /// The danmaku button's menu (`danmakuItems` is the same for the controls drawn in SwiftUI).
     private func danmakuMenu() -> [UIMenuElement] {
         cancelPendingTap()
         var elements: [UIMenuElement] = []
@@ -2082,6 +2081,10 @@ struct MobilePlayerView: View {
             elements.append(UIAction(title: L10n.text(title), image: MenuIcon.uiImage(symbol), identifier: .init(id),
                                      attributes: off ? .disabled : []) { _ in action() })
         }
+        elements.append(UIMenu(options: .displayInline, children: [
+            UIAction(title: L10n.text("Show Danmaku"), image: MenuIcon.uiImage("text.bubble"), identifier: .init("player.showDanmaku"),
+                     state: showsDanmaku ? .on : .off) { _ in showsDanmaku.toggle() }
+        ]))
         if session.viewerDanmaku.sends { add("Send Danmaku…", "paperplane", "player.sendDanmaku") { writesDanmaku = true } }
         if !session.isLive { add("Find Danmaku…", "magnifyingglass", "player.findDanmaku") { showsDanmakuSettings = true } }
         add("Danmaku List…", "list.bullet.rectangle", "player.danmakuList", off: session.danmaku.isEmpty) { showsDanmakuList = true }
@@ -2090,6 +2093,9 @@ struct MobilePlayerView: View {
     }
 
     @ViewBuilder private var danmakuItems: some View {
+        Toggle(isOn: $showsDanmaku) { Label(L10n.text("Show Danmaku"), menuIcon: "text.bubble") }
+            .accessibilityIdentifier("player.showDanmaku")
+        Divider()
         SendDanmakuButton(model: session.viewerDanmaku) { writesDanmaku = true }
         if !session.isLive {
             Button { showsDanmakuSettings = true } label: { Label(L10n.text("Find Danmaku…"), menuIcon: "magnifyingglass") }
@@ -2367,7 +2373,7 @@ struct MobilePlayerView: View {
         .accessibilityIdentifier("player.rotate")
     }
 
-    /// Danmaku: a tap shows or hides the comments; held, a menu with sending one first (12-28). The mark has no
+    /// Danmaku: a tap opens the menu (owner, 12-29), where showing or hiding the comments comes first. The mark has no
     /// filled form (`DanmakuPreference.symbol`), so a slash crosses it while they are hidden.
     private var danmakuButton: some View {
         Menu { danmakuItems } label: {
@@ -2375,10 +2381,10 @@ struct MobilePlayerView: View {
                 .overlay {
                     if !showsDanmaku { Capsule().frame(width: 2, height: 22).rotationEffect(.degrees(-45)) }
                 }
-        } primaryAction: { showsDanmaku.toggle() }
+        }
         .menuOrder(.fixed)
         .menuStyle(.button).buttonStyle(PlayerCircleStyle(size: 36)).menuIndicator(.hidden)
-        .accessibilityLabel(L10n.text("Show Danmaku"))
+        .accessibilityLabel(L10n.text("Danmaku"))
         .accessibilityValue(L10n.text(showsDanmaku ? "On" : "Off"))
         .accessibilityIdentifier("player.danmaku")
     }
@@ -3421,12 +3427,15 @@ final class PlayerLayerUIView: UIView {
 private struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
     let gravity: AVLayerVideoGravity
+    /// Drawn at Fit and scaled by a pinch (`shownZoom`).
+    var zoomed = false
     let pip: PictureInPicture
     var onReadyForDisplay: @MainActor (Bool) -> Void = { _ in }
     @MainActor final class Coordinator {
         var observation: NSKeyValueObservation?
         var onReadyForDisplay: @MainActor (Bool) -> Void = { _ in }
         weak var layer: AVPlayerLayer?
+        var zoomed = false
         func watch(_ layer: AVPlayerLayer) {
             guard self.layer !== layer else { return }
             self.layer = layer
@@ -3452,7 +3461,15 @@ private struct PlayerLayerView: UIViewRepresentable {
     func updateUIView(_ view: PlayerLayerUIView, context: Context) {
         context.coordinator.onReadyForDisplay = onReadyForDisplay
         if view.playerLayer.player !== player { view.playerLayer.player = player }
-        view.playerLayer.videoGravity = gravity
+        if view.playerLayer.videoGravity != gravity {
+            // A pinch hands the picture over between Fit scaled up and Fill, which look the same: the layer eased its
+            // side of it while the scale changed at once, so the picture shrank and grew again (#10713).
+            CATransaction.begin()
+            if context.coordinator.zoomed != zoomed { CATransaction.setDisableActions(true) }
+            view.playerLayer.videoGravity = gravity
+            CATransaction.commit()
+        }
+        context.coordinator.zoomed = zoomed
         context.coordinator.watch(view.playerLayer)
     }
     static func dismantleUIView(_ view: PlayerLayerUIView, coordinator: Coordinator) {
