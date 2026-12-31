@@ -36,6 +36,12 @@ public enum CoverShapePreference: String, CaseIterable, Sendable {
         }
     }
 
+    /// Keep the frame aspect for the supported Automatic and Landscape modes.
+    /// The upstream Landscape Fill mode is not enabled in this custom build.
+    public func letterboxShape(for frameShape: Double) -> Double? {
+        frameShape
+    }
+
     public func title(language: String? = nil) -> String {
         switch self {
         case .automatic: L10n.text("Automatic", language: language)

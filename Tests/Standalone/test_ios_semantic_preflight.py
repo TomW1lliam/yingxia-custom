@@ -84,6 +84,50 @@ defaults.removePersistentDomain(forName: name)
                             str(main), "-o", str(executable)], check=True)
             subprocess.run([str(executable)], check=True)
 
+    def test_cover_shape_cross_file_contract(self):
+        glass = (ROOT / "App/GlassKit.swift").read_text(encoding="utf-8")
+        core = (ROOT / "Sources/TVCore/CoverShapePreference.swift").read_text(encoding="utf-8")
+        self.assertIn("coverShapeChoice.letterboxShape(for: shape).map { CGFloat($0) }", glass)
+        self.assertIn("public func letterboxShape(for frameShape: Double) -> Double?", core)
+
+    def test_cover_shape_preference_compiles_and_preserves_layout(self):
+        # Compile the real production preference and the actual expression from GlassKit;
+        # -parse alone cannot detect an omitted member in a selectively backported API.
+        glass = (ROOT / "App/GlassKit.swift").read_text(encoding="utf-8")
+        expression = re.search(r"shape: (coverShapeChoice\.letterboxShape\(for: shape\)\.map \{ CGFloat\(\$0\) \})", glass)
+        self.assertIsNotNone(expression)
+        cover = (ROOT / "Sources/TVCore/CoverShape.swift").read_text(encoding="utf-8")
+        poster = re.search(r"public static let poster = ([^\n]+)", cover)
+        self.assertIsNotNone(poster)
+        fixture = """
+import Foundation
+enum CoverShape { static let poster = """ + poster.group(1) + """ }
+enum L10n {
+    static func text(_ key: String, language: String? = nil) -> String { key }
+}
+func actualCaller(_ coverShapeChoice: CoverShapePreference, shape: Double) -> CGFloat? {
+    """ + expression.group(1) + """
+}
+for choice in CoverShapePreference.allCases {
+    for shape in [2.0 / 3.0, 1.0, 4.0 / 3.0, 16.0 / 9.0] {
+        precondition(actualCaller(choice, shape: shape) == CGFloat(shape))
+    }
+}
+precondition(CoverShapePreference.automatic.shape(nil) == CoverShape.poster)
+precondition(CoverShapePreference.landscape.shape(CoverShape.poster) == 16.0 / 9.0)
+precondition(CoverShapePreference.landscape.shape(4.0 / 3.0) == 4.0 / 3.0)
+precondition(CoverShapePreference(stored: "unknown") == .automatic)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            directory = pathlib.Path(directory)
+            main = directory / "main.swift"
+            main.write_text(fixture, encoding="utf-8")
+            executable = directory / "cover-shape"
+            subprocess.run(["swiftc", "-swift-version", "6",
+                            str(ROOT / "Sources/TVCore/CoverShapePreference.swift"),
+                            str(main), "-o", str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+
     def test_generated_spec_matches_real_project(self):
         with tempfile.TemporaryDirectory() as directory:
             output = pathlib.Path(directory) / "preflight.yml"
