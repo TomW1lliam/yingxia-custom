@@ -73,6 +73,7 @@ struct HomeView: View {
     @StoredSetting(HomeHeroPosterPreference.key) private var showsHomeHeroPoster = HomeHeroPosterPreference.standard
     @StoredSetting(HeroTintPreference.key) private var usesPosterTint = HeroTintPreference.standard
     @State private var tabletHero = WatchNowHeroState()
+    @State private var tabletChangingSource: PlaybackHistoryEntry?
     private var tablet: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var tabletFeatured: PlaybackHistoryEntry? {
         guard tablet, showsContinueWatching else { return nil }
@@ -550,6 +551,22 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("home.tablet.featuredResume")
+        .contextMenu { tabletHistorySourceMenu(entry) }
+        .sheet(item: $tabletChangingSource) { selected in
+            DetailSourcesSheet(name: selected.context.videoName, year: selected.context.year, site: selected.context.sourceKey) { match in
+                tabletChangingSource = nil
+                store.switchHistorySource(selected, to: match)
+            } searchAll: {
+                tabletChangingSource = nil
+                store.searchVideos(selected.context.videoName)
+            }
+        }
+    }
+
+    @ViewBuilder private func tabletHistorySourceMenu(_ entry: PlaybackHistoryEntry) -> some View {
+        if store.subscription != nil, !entry.context.videoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Button(L10n.text("Change Source"), menuIcon: "arrow.left.arrow.right") { tabletChangingSource = entry }
+        }
     }
 
     private func tabletRecentCard(_ entry: PlaybackHistoryEntry, width: CGFloat, height: CGFloat) -> some View {
@@ -569,6 +586,7 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("home.tablet.recentResume")
+        .contextMenu { tabletHistorySourceMenu(entry) }
     }
     #endif
 

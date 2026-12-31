@@ -49,7 +49,8 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("paused = forceRefresh ? []", model)
         self.assertIn("if !forceRefresh, let store", model)
         self.assertIn("if !forceRefresh, let limits", model)
-        self.assertIn("limits: forceRefresh ? nil", model)
+        self.assertIn("limits: forceRefresh ? .global", model)
+        self.assertIn("retryFailures ? nil : .global", model)
         self.assertIn("#if !os(iOS)\n                if model.busy {\n                    SearchActivityList", view)
         self.assertIn("#if !os(iOS)\n        if !model.failures.isEmpty", view)
 
@@ -153,6 +154,54 @@ precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mk
             subprocess.run(["swiftc", "-swift-version", "6", *sources, str(folder / "Support.swift"), str(folder / "main.swift"), "-o", str(output)], cwd=ROOT, check=True)
             subprocess.run([str(output)], cwd=ROOT, check=True)
         subprocess.run(["swiftc", "-frontend", "-parse", "-swift-version", "6", "App/DownloadsView.swift", "App/MediaBadgeViews.swift", "App/TMDBViews.swift", *sources], cwd=ROOT, check=True)
+
+    def test_stability_search_and_history_contracts(self):
+        limits = self.read("Sources/TVCore/DiscoverSearchLimits.swift")
+        model = self.read("Sources/TVCore/SearchModel.swift")
+        self.assertIn("SearchLimits(sources: Int.max, perSource: .seconds(60))", limits)
+        self.assertIn("site.preferredRuntime == .jar && !javaReady ? nil : perSource", limits)
+        self.assertIn("limits: forceRefresh ? .global : (self.limits ?? (retryFailures ? nil : .global))", model)
+        store = self.read("App/Store.swift")
+        self.assertIn("func switchHistorySource", store)
+        self.assertIn("resumingHistoryID == entry.id, playing == original", store)
+        self.assertIn('AgentToolKit.withTimeout(30, "Changing source")', store)
+        self.assertIn('SourceSwitch.episode(named: entry.context.episodeName', store)
+        self.assertIn('tabletHistorySourceMenu(entry)', self.read("App/HomeView.swift"))
+        history = self.read("Sources/TVCore/PlaybackHistory.swift")
+        self.assertIn("decodeIfPresent(Int.self, forKey: .episodeTotal)", history)
+
+    def test_stability_metadata_and_config_protection(self):
+        picker = self.read("App/TMDBViews.swift")
+        self.assertIn("case .notFound, .failed:", picker)
+        self.assertIn("func clearLinkResult()", picker)
+        self.assertIn("await lookup.choose(found.mediaType, id: found.id, season: foundSeason)", picker)
+        source = self.read("Sources/TVCore/SecretStore.swift")
+        self.assertIn('account + ".damaged"', source)
+        self.assertIn("try store.set(data, name)", source)
+        for path in ("SourceVariables.swift", "SourceCookies.swift"):
+            source = self.read("Sources/TVCore/" + path)
+            self.assertIn("try vault.decodePreservingDamage(", source)
+            self.assertIn("_ = try load()", source)
+        subtitles = self.read("Sources/TVCore/SubtitleSources.swift")
+        self.assertIn("try manager.moveItem(at: file, to: copy)", subtitles)
+        self.assertIn("guard canSave else { return }", subtitles)
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    def test_stability_changed_swift_parses(self):
+        paths = [
+            "App/HomeView.swift", "App/PlaybackHistoryView.swift", "App/SitesView.swift",
+            "App/Store.swift", "App/TMDBViews.swift", "App/WatchNowPhone.swift",
+            "Sources/TVCore/DiscoverSearchLimits.swift", "Sources/TVCore/PlaybackHistory.swift",
+            "Sources/TVCore/SearchModel.swift", "Sources/TVCore/SecretStore.swift",
+            "Sources/TVCore/SourceCookies.swift", "Sources/TVCore/SourceTitleMatch.swift",
+            "Sources/TVCore/SourceVariables.swift", "Sources/TVCore/SubtitleSources.swift",
+            "Sources/TVCore/TMDBMatch.swift", "Tests/TVCoreTests/DiscoverSearchLimitsTests.swift",
+            "Tests/TVCoreTests/PlaybackHistoryTests.swift", "Tests/TVCoreTests/SourceSwitchTests.swift",
+            "Tests/TVCoreTests/SourceVariablesTests.swift", "Tests/TVCoreTests/SubtitleSourceLibraryTests.swift",
+            "Tests/TVCoreTests/TMDBMatchTests.swift",
+        ]
+        for path in paths:
+            subprocess.run(["swiftc", "-frontend", "-parse", "-swift-version", "6", path], cwd=ROOT, check=True)
 
     def test_version_and_preflight(self):
         project = self.read("project.yml")

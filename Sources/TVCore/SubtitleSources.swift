@@ -33,6 +33,7 @@ public actor SubtitleSourceLibrary {
     /// An added script's bytes from its address, again, when tvOS cleared the copy kept.
     private let fetch: @Sendable (URL) async throws -> Data
     private var saved: [SubtitleSourceItem]
+    private let canSave: Bool
     private var providers: [String: SubtitleScriptProvider] = [:]
     private var loadedBuiltIns = false
 
@@ -51,7 +52,32 @@ public actor SubtitleSourceLibrary {
         let folder = folder ?? Self.defaultFolder
         self.folder = folder; self.credentials = credentials
         self.fetch = fetch ?? { try await SubtitleFile.download($0, headers: [:], session: .shared, limit: SubtitleSourceLibrary.largestScript) }
-        saved = (try? JSONDecoder().decode([SubtitleSourceItem].self, from: Data(contentsOf: folder.appendingPathComponent("sources.json")))) ?? []
+        let loaded = Self.loadSaved(in: folder)
+        saved = loaded.items; canSave = loaded.canSave
+    }
+
+    /// Preserve an unreadable or incompatible list before built-ins can overwrite it.
+    static func loadSaved(in folder: URL) -> (items: [SubtitleSourceItem], canSave: Bool) {
+        let file = folder.appendingPathComponent("sources.json")
+        let manager = FileManager.default
+        let bytes: Data
+        do { bytes = try Data(contentsOf: file) }
+        catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return ([], true)
+        } catch {
+            Diagnostics.shared.record(.warning, "subtitles", "sources.json unreadable; not saving")
+            return ([], false)
+        }
+        if let decoded = try? JSONDecoder().decode([SubtitleSourceItem].self, from: bytes) { return (decoded, true) }
+        let copy = folder.appendingPathComponent("sources.json.corrupt-" + UUID().uuidString)
+        do {
+            try manager.moveItem(at: file, to: copy)
+            Diagnostics.shared.record(.warning, "subtitles", "sources.json damaged; preserved")
+            return ([], true)
+        } catch {
+            Diagnostics.shared.record(.warning, "subtitles", "sources.json damaged; preservation failed, not saving")
+            return ([], false)
+        }
     }
 
     /// Every source, the app's first.
@@ -80,7 +106,7 @@ public actor SubtitleSourceLibrary {
     }
 
     public func setEnabled(_ id: String, _ enabled: Bool) {
-        guard let index = saved.firstIndex(where: { $0.id == id }) else { return }
+        guard canSave, let index = saved.firstIndex(where: { $0.id == id }) else { return }
         saved[index].enabled = enabled
         save()
     }
@@ -112,6 +138,7 @@ public actor SubtitleSourceLibrary {
 
     @discardableResult
     public func add(script: String, origin: URL?) async throws -> SubtitleSourceItem {
+        guard canSave else { throw SubtitleProviderError.failed(L10n.text("Could not save subtitle sources.")) }
         await loadBuiltIns()
         let provider = try await SubtitleScriptProvider.load(script: script, label: origin?.absoluteString ?? "added")
         let manifest = provider.manifest
@@ -130,7 +157,7 @@ public actor SubtitleSourceLibrary {
     }
 
     public func remove(_ id: String) async {
-        guard let item = saved.first(where: { $0.id == id }), !item.builtIn else { return }
+        guard canSave, let item = saved.first(where: { $0.id == id }), !item.builtIn else { return }
         saved.removeAll { $0.id == id }
         providers[id] = nil
         try? FileManager.default.removeItem(at: file(id))
@@ -183,6 +210,7 @@ public actor SubtitleSourceLibrary {
     private func file(_ id: String) -> URL { folder.appendingPathComponent(id + ".js") }
 
     private func save() {
+        guard canSave else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(saved) { try? data.write(to: folder.appendingPathComponent("sources.json"), options: .atomic) }
     }

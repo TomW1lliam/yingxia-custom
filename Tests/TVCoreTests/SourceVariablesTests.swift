@@ -49,3 +49,33 @@ struct SourceVariablesTests {
         #expect(SourceCookies.removing([], from: cookies).count == 3)
     }
 }
+
+@Test func damagedListIsPreservedInProtectedStore() throws {
+    let store = MemorySecretStore()
+    let vault = SecretVault(store: store, account: "fixture", legacyFile: nil)
+    let bad = Data("[{\"key\":".utf8)
+    try vault.write(bad)
+    #expect(try vault.decodePreservingDamage(SourceVariable.self).isEmpty)
+    #expect(try store.data("fixture.damaged") == bad)
+    try vault.write(JSONEncoder().encode([SourceVariable(key: "site_token", value: "test", config: nil)]))
+    #expect(try vault.decodePreservingDamage(SourceVariable.self).map(\.key) == ["site_token"])
+    #expect(try store.data("fixture.damaged") == bad)
+}
+
+private struct RefusesDamagedBackup: SecretStore {
+    let original: Data
+    func data(_ account: String) throws -> Data? { account == "fixture" ? original : nil }
+    func set(_ data: Data?, _ account: String) throws { throw BackupFailure.refused }
+    func accounts() throws -> [String] { ["fixture"] }
+    enum BackupFailure: Error { case refused }
+}
+
+@Test func damagedListDoesNotPretendToBeEmptyWhenBackupFails() throws {
+    let bad = Data("not json".utf8)
+    let store = RefusesDamagedBackup(original: bad)
+    let vault = SecretVault(store: store, account: "fixture", legacyFile: nil)
+    #expect(throws: RefusesDamagedBackup.BackupFailure.self) {
+        _ = try vault.decodePreservingDamage(SourceVariable.self)
+    }
+    #expect(try vault.read() == bad)
+}
