@@ -1712,6 +1712,11 @@ struct DownloadPicker: View {
     var added: (Int) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var selection: Set<String> = []
+    #if os(iOS)
+    // Open expanded for a long checklist, but allow dragging it back down without leaving playback.
+    @State private var pickerDetent: PresentationDetent = .large
+    @State private var pickerLabels: [Episode.ID: String] = [:]
+    #endif
     #if !os(tvOS)
     /// Select Range (#9799): the first episode's number and how many from there.
     @State private var asksRange = false
@@ -1762,7 +1767,7 @@ struct DownloadPicker: View {
             }
             .tvFocusSection()
             ScrollView {
-                // One column of glass rows on the TV, as in the danmaku list; a compact grid elsewhere.
+                // On iOS and TV, each episode gets the entire row. A download must not hide its distinguishing name.
                 LazyVGrid(columns: Self.columns, spacing: DownloadMetrics.thumb > 60 ? 4 : 8) {
                     ForEach(episodes) { episode in row(episode) }
                 }
@@ -1785,7 +1790,13 @@ struct DownloadPicker: View {
         }
         .padding(DownloadMetrics.thumb > 60 ? 60 : 22)
         #if os(iOS)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $pickerDetent)
+        // Work out reliable line-wide labels once, as the playback picker does. Nothing is inferred from row order.
+        .task(id: episodes.map(\.id)) {
+            let items = episodes
+            let labels = await Task.detached(priority: .userInitiated) { EpisodeLabels.labels(items) }.value
+            if !Task.isCancelled { pickerLabels = labels }
+        }
         #else
         .frame(maxWidth: 1300).frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { Backdrop() }
@@ -1964,12 +1975,46 @@ struct DownloadPicker: View {
     #endif
 
     private static var columns: [GridItem] {
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
         [GridItem(.flexible())]
         #else
         [GridItem(.adaptive(minimum: 220), spacing: 8)]
         #endif
     }
+
+    #if os(iOS)
+    /// Use the same trustworthy filename labels as the episode picker. For a date-led show, the date or
+    /// episode marker is the title; when nothing can be identified, show the original without a guessed number.
+    private func pickerTitle(_ episode: Episode) -> String? {
+        if let label = EpisodeLabels.pickerTitle(episode.name, label: pickerLabels[episode.id]),
+           label != episode.name, label.count <= 42 { return label }
+        if let key = EpisodeLabels.pickerTitle(episode.name, label: nil), key != episode.name { return key }
+        let label = EpisodeLabels.displayLabel(episode.name)
+        return label == episode.name ? nil : label
+    }
+
+    @ViewBuilder private func pickerName(_ episode: Episode) -> some View {
+        if let title = pickerTitle(episode) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title).font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let detail = EpisodeFileInfo.summary(episode.name, besides: title) {
+                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Text(episode.name).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(episode.name).font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    #endif
 
     private func row(_ episode: Episode) -> some View {
         let existing = library.item(for: source(episode))
@@ -1981,16 +2026,22 @@ struct DownloadPicker: View {
             HStack(spacing: 10) {
                 Image(systemName: locked ? "checkmark.circle.fill" : selected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(locked ? AnyShapeStyle(.tertiary) : selected ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.secondary))
-                // #6816: a netdisk name starts with its size and ends with the episode (… Item 1). Tail truncation
-                // kept the size but cut the episode off, so every row read the same "… Item n...". Truncate in the
-                // middle, as the Mac row does: the tail that tells episodes apart stays visible, and so does the size.
+                #if os(iOS)
+                pickerName(episode)
+                    .layoutPriority(1)
+                #else
+                // #6816: keep both the size and the distinguishing tail when the TV's name must fit one line.
                 Text(episode.name).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 6)
+                #endif
                 if let existing, locked {
                     Text(existing.status == .completed ? L10n.text("Cached") : L10n.text("In Queue")).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize()
                 }
             }
-            #if !os(tvOS)
+            #if os(iOS)
+            .padding(.horizontal, 12).padding(.vertical, 9).frame(minHeight: 48)
+            #elseif !os(tvOS)
             .padding(.horizontal, 10).frame(minHeight: 36)
             #endif
             .frame(maxWidth: .infinity, alignment: .leading)

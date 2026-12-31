@@ -74,6 +74,24 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("lipo -verify_arch arm64", build)
         self.assertIn("_node_start", build)
 
+    def test_download_picker_single_column_and_complete_names(self):
+        body = self.read("App/DownloadsView.swift").split("struct DownloadPicker: View", 1)[1].split("private struct EpisodeRangePrompt", 1)[0]
+        self.assertIn("#if os(iOS) || os(tvOS)\n        [GridItem(.flexible())]", body)
+        self.assertIn("pickerDetent: PresentationDetent = .large", body)
+        self.assertIn("selection: $pickerDetent", body)
+        self.assertIn("EpisodeLabels.labels(items)", body)
+        self.assertIn("EpisodeLabels.pickerTitle(episode.name", body)
+        self.assertIn("EpisodeFileInfo.summary(episode.name, besides: title)", body)
+        name = body.split("private func pickerName", 1)[1].split("private func row", 1)[0]
+        self.assertIn("Text(episode.name)", name)
+        self.assertIn("fixedSize(horizontal: false, vertical: true)", name)
+        self.assertNotIn("lineLimit(", name)
+        self.assertNotIn("truncationMode", name)
+        # The original selection, range selection, cached locks and IDs remain unchanged.
+        self.assertIn("selection.formUnion(picked.filter(offered.contains))", body)
+        self.assertIn("library.download(source(episode)", body)
+        self.assertIn(".disabled(locked)", body)
+
     def test_version_and_preflight(self):
         project = self.read("project.yml")
         flow = self.read(".github/workflows/custom-ipad.yml")
