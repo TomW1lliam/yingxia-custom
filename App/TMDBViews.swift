@@ -1270,7 +1270,7 @@ struct TMDBEpisodeTile: View {
                     if !badges.isEmpty || runtime > 0 {
                         HStack(alignment: .bottom, spacing: 6) {
                             // Ahead of the spacer, which would otherwise take half the free width from the badges.
-                            MediaBadgeRow(badges: badges, size: MediaBadgeMetrics.poster, onPicture: true, limit: 3).layoutPriority(1)
+                            EpisodeCoverBadges(badges: badges).layoutPriority(1)
                             Spacer(minLength: 0)
                             if runtime > 0 {
                                 Text(L10n.text("%lld min", Int(runtime))).font(.caption2.weight(.semibold)).monospacedDigit()
@@ -1463,11 +1463,15 @@ struct EpisodePickerCard: View {
                 // The key on TMDB's still, which has no number of its own, unless the name under it is the key; the
                 // length on the right.
                 let shownKey = still != nil && key != title ? key : nil
-                if shownKey != nil || runtime > 0 {
-                    HStack(spacing: 6) {
-                        if let shownKey { coverTag(shownKey).layoutPriority(1) }
-                        Spacer(minLength: 0)
-                        if runtime > 0 { coverTag(L10n.text("%lld min", Int(runtime))) }
+                let badges = detail?.badges ?? []
+                if shownKey != nil || runtime > 0 || !badges.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let shownKey { coverTag(shownKey) }
+                        HStack(alignment: .bottom, spacing: 6) {
+                            EpisodeCoverBadges(badges: badges).layoutPriority(1)
+                            Spacer(minLength: 0)
+                            if runtime > 0 { coverTag(L10n.text("%lld min", Int(runtime))) }
+                        }
                     }
                     .padding(6).padding(.bottom, watch.progress == nil ? 0 : 6)
                 }

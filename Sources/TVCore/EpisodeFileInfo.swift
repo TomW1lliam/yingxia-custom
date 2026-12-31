@@ -66,6 +66,8 @@ public enum EpisodeFileInfo {
             let label = title.flatMap { $0 == name ? nil : $0 }
             let labelSays = Set(label.map { MediaTags($0).badges.map(\.text) } ?? [])
             shown = MediaTags(name).badges.filter { badge in
+                // The picture's FPS badge is useful even when the shortened title also mentions it.
+                if badge.kind == .frameRate { return badge.text == "60FPS" }
                 guard let label, !labelSays.contains(badge.text) else { return label == nil }
                 return label.range(of: badge.text, options: .caseInsensitive) == nil && label.range(of: badge.short, options: .caseInsensitive) == nil
             }
@@ -104,13 +106,29 @@ public enum EpisodeFileInfo {
     /// "5.2G" for 5.2GB, "797M" for 796.61MB: a size with its unit (GB, MB, TB), or a bare G/M/T in brackets (【1.7G】).
     /// A G or M alone elsewhere is too often something else (5G, 60M).
     static func size(_ name: String) -> String? {
+        guard let value = fileSize(name) else { return nil }
+        // Megabytes as a whole number; gigabytes and terabytes with one decimal, without a trailing .0.
+        let shown = value.unit == "M" ? String(Int(value.number.rounded())) : String(format: "%.1f", value.number).replacingOccurrences(of: ".0", with: "")
+        return shown + value.unit
+    }
+
+    /// Estimated bytes from the source's own file-size tag, not a network probe. Unknown sizes stay nil.
+    /// Explicit MiB/GiB/TiB are binary; MB/GB/TB and bracketed shorthand use decimal units.
+    public static func estimatedBytes(_ name: String) -> Int64? {
+        guard let value = fileSize(name) else { return nil }
+        let exponent: Double = value.unit == "T" ? 4 : value.unit == "G" ? 3 : 2
+        let bytes = value.number * pow(value.binary ? 1024 : 1000, exponent)
+        guard bytes.isFinite, bytes > 0, bytes < Double(Int64.max) else { return nil }
+        return Int64(bytes.rounded())
+    }
+
+    private static func fileSize(_ name: String) -> (number: Double, unit: String, binary: Bool)? {
         let range = NSRange(name.startIndex..., in: name)
         guard let match = sizeWithUnit.firstMatch(in: name, range: range) ?? bracketedSize.firstMatch(in: name, range: range),
               let number = Range(match.range(at: 1), in: name).flatMap({ Double(name[$0]) }), number > 0,
-              let unit = Range(match.range(at: 2), in: name).map({ name[$0].uppercased() }) else { return nil }
-        // Megabytes as a whole number; gigabytes and terabytes with one decimal, without a trailing .0.
-        let shown = unit == "M" ? String(Int(number.rounded())) : String(format: "%.1f", number).replacingOccurrences(of: ".0", with: "")
-        return shown + unit
+              let unit = Range(match.range(at: 2), in: name).map({ name[$0].uppercased() }),
+              let full = Range(match.range, in: name) else { return nil }
+        return (number, unit, name[full].lowercased().contains("ib"))
     }
 
     private static let sizeWithUnit = try! NSRegularExpression(pattern: #"(?<![0-9.A-Z])([0-9]{1,4}(?:\.[0-9]{1,3})?)\s?([TGM])i?B(?![A-Z])"#,

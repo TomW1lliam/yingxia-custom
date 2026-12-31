@@ -327,6 +327,28 @@ extension EpisodeLabels {
         return key(name)
     }
 
+    /// A compact, trustworthy cache-selection title. Keep the line's disambiguating label for duplicate
+    /// copies and explicit seasons. Unknown filenames do not become episodes numbered by their list position.
+    public static func downloadSelectionTitle(_ name: String, label: String? = nil, language: String? = nil) -> String? {
+        let mark = numberMark(name)
+        if let label, label.count <= 48 {
+            let numbers = label.split(whereSeparator: { !$0.isASCII || !$0.isNumber }).compactMap { Int($0) }
+            let localized = numbers.contains { number in
+                label.contains(L10n.text("Episode %1$@", String(number), language: language))
+            }
+            if key(label) != nil || localized {
+                if let season = mark?.season, !label.hasPrefix("S\(season) ") && !label.hasPrefix("S\(season)E") {
+                    return "S\(season) " + label
+                }
+                return label
+            }
+        }
+        if let mark {
+            return (mark.season.map { "S\($0) " } ?? "") + L10n.text("Episode %1$@", String(mark.episode), language: language)
+        }
+        return key(name)
+    }
+
     /// The name as the card shows it: without the size tag, the share's tag (【太阳鱼】, 「HHYQ」) and the extension.
     public static func cardName(_ name: String) -> String {
         let text = replacing(cornerTag, in: replacing(sizeTag, in: name))

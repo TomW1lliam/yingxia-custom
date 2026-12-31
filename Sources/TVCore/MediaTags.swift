@@ -125,15 +125,15 @@ public struct MediaTags: Hashable, Sendable {
     private static let sources = kind([#"原盘|原盤|BDMV|Blu-?ray[ ._-]?Disc"#, #"(?:BD)?REMUX"#])
     /// 60fps, 60 FPS, 60帧, 2160p60; not the 97 of 29.97fps.
     private static let rates = try! NSRegularExpression(
-        pattern: #"(?<![0-9])(?<![0-9]\.)([0-9]{2,3})\s?(?:fps|帧|幀)(?![A-Z])|(?<![0-9])(?:4320|2160|1440|1080|720)p(50|60|120)(?![0-9])"#,
+        pattern: #"(?<![A-Z0-9])([0-9]{1,3}(?:\.[0-9]+)?)\s*(?:fps|帧|幀)(?![A-Z0-9])|(?<![A-Z0-9])(?:(?:4320|2160|1440|1080|720)p|[48]K)(50|60|120)(?:\.0+)?(?![0-9]|\.[0-9])"#,
         options: .caseInsensitive)
 
     private static func frameRate(_ name: String, _ range: NSRange) -> Int? {
         var best: Int?
         for match in rates.matches(in: name, range: range) {
             let group = match.range(at: 1).location != NSNotFound ? 1 : 2
-            guard let found = Range(match.range(at: group), in: name), let rate = Int(name[found]), (48...240).contains(rate) else { continue }
-            best = Swift.max(best ?? 0, rate)
+            guard let found = Range(match.range(at: group), in: name), let numeric = Double(name[found]), (48...240).contains(numeric), numeric.rounded() == numeric else { continue }
+            best = Swift.max(best ?? 0, Int(numeric))
         }
         return best
     }
@@ -173,6 +173,16 @@ public struct MediaBadge: Hashable, Sendable, Identifiable {
     public var id: String { kind.rawValue + text }
     public init(kind: Kind, text: String, short: String? = nil) {
         self.kind = kind; self.text = text; self.short = short ?? text
+    }
+
+    /// Playback episode cards highlight 60 FPS only (not 50, 59.94, 120 or unknown).
+    /// Keep the usual order on other cards; for 60 FPS, reserve space for the codec and resolution.
+    public static func episodeCoverOrder(_ badges: [MediaBadge]) -> [MediaBadge] {
+        let visible = badges.filter { $0.kind != .frameRate || $0.text == "60FPS" }
+        guard visible.contains(where: { $0.kind == .frameRate }) else { return visible }
+        let priority: [Kind] = [.resolution, .codec, .frameRate]
+        return priority.flatMap { kind in visible.filter { $0.kind == kind } }
+            + visible.filter { !priority.contains($0.kind) }
     }
 }
 

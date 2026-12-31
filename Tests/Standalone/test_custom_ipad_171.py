@@ -2,6 +2,9 @@
 The actual Swift/SDK compile and device IPA verification stay in the workflow.
 """
 import pathlib
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -74,23 +77,82 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("lipo -verify_arch arm64", build)
         self.assertIn("_node_start", build)
 
-    def test_download_picker_single_column_and_complete_names(self):
+    def test_download_picker_dual_mode_and_complete_names(self):
         body = self.read("App/DownloadsView.swift").split("struct DownloadPicker: View", 1)[1].split("private struct EpisodeRangePrompt", 1)[0]
-        self.assertIn("#if os(iOS) || os(tvOS)\n        [GridItem(.flexible())]", body)
-        self.assertIn("pickerDetent: PresentationDetent = .large", body)
+        self.assertIn("pickerUsesFileNames = false", body)
+        self.assertIn("presentationSizing(.page)", body)
         self.assertIn("selection: $pickerDetent", body)
         self.assertIn("EpisodeLabels.labels(items)", body)
-        self.assertIn("EpisodeLabels.pickerTitle(episode.name", body)
-        self.assertIn("EpisodeFileInfo.summary(episode.name, besides: title)", body)
-        name = body.split("private func pickerName", 1)[1].split("private func row", 1)[0]
+        self.assertIn("EpisodeLabels.downloadSelectionTitle(episode.name", body)
+        self.assertIn("GridItem(.adaptive(minimum: 130)", body)
+        self.assertIn("pickerUsesFileNames || knownEpisodes.isEmpty", body)
+        self.assertIn("counts[$0] == 1", body)
+        self.assertIn("EpisodeFileInfo.estimatedBytes(episode.name)", body)
+        name = body.split("private func pickerFileRow", 1)[1].split("private func pickerToggle", 1)[0]
         self.assertIn("Text(episode.name)", name)
         self.assertIn("fixedSize(horizontal: false, vertical: true)", name)
         self.assertNotIn("lineLimit(", name)
         self.assertNotIn("truncationMode", name)
-        # The original selection, range selection, cached locks and IDs remain unchanged.
         self.assertIn("selection.formUnion(picked.filter(offered.contains))", body)
         self.assertIn("library.download(source(episode)", body)
         self.assertIn(".disabled(locked)", body)
+
+    def test_only_60fps_badge_in_playback_episode_cards(self):
+        tags = self.read("Sources/TVCore/MediaTags.swift")
+        detail = self.read("Sources/TVCore/EpisodeFileInfo.swift")
+        badge = self.read("App/MediaBadgeViews.swift")
+        cover = self.read("App/TMDBViews.swift")
+        self.assertIn('$0.kind != .frameRate || $0.text == "60FPS"', tags)
+        self.assertIn("[.resolution, .codec, .frameRate]", tags)
+        self.assertIn('if badge.kind == .frameRate { return badge.text == "60FPS" }', detail)
+        self.assertIn("MediaBadge.episodeCoverOrder", badge)
+        self.assertIn("line([fps])", badge)
+        self.assertEqual(cover.count("EpisodeCoverBadges(badges: badges)"), 2)
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    def test_cache_picker_and_fps_swift_smoke(self):
+        # The production source, not a Python reimplementation. These two lightweight types stand in for
+        # the rest of TVCore solely so the portable logic can run before a Mac is allocated.
+        support = """
+import Foundation
+public struct Episode: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let flag: String
+}
+public enum L10n {
+    public static func text(_ key: String, _ args: CVarArg..., language: String? = nil) -> String {
+        args.isEmpty ? key : String(format: key, arguments: args)
+    }
+}
+"""
+        checks = """
+import Foundation
+let filename = "[2.9GB]Show.S01E01.2160p.HDR10.Atmos.60fps.H.265.mkv"
+let detail = EpisodeFileInfo.detail(filename, besides: "Episode 1", badges: true)
+precondition(Array(MediaBadge.episodeCoverOrder(detail?.badges ?? []).prefix(3)).map(\\.text) == ["4K", "H.265", "60FPS"])
+for suffix in ["60fps", "60 FPS", "60帧", "60.0fps", "2160p60"] {
+    precondition(EpisodeFileInfo.detail("Show.E01.\\(suffix).mkv", badges: true)?.badges.contains(where: { $0.text == "60FPS" }) == true, suffix)
+}
+for suffix in ["23.976fps", "24fps", "25fps", "29.97fps", "50fps", "59.94fps", "120fps", "60M", "2160p60.5"] {
+    let badges = EpisodeFileInfo.detail("Show.E01.\\(suffix).H.265.mkv", badges: true)?.badges ?? []
+    precondition(!badges.contains(where: { $0.kind == .frameRate }), suffix)
+}
+precondition(EpisodeFileInfo.estimatedBytes(filename) == 2_900_000_000)
+precondition(EpisodeFileInfo.estimatedBytes("[1.5GiB]Show.S01E02.mkv") == 1_610_612_736)
+precondition(EpisodeFileInfo.estimatedBytes("第10集 60M") == nil)
+precondition(EpisodeLabels.downloadSelectionTitle(filename, language: "en") == "S1 Episode 1")
+precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mkv") == nil)
+"""
+        sources = ["Sources/TVCore/MediaTags.swift", "Sources/TVCore/EpisodeLabels.swift", "Sources/TVCore/EpisodeFileInfo.swift"]
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            (folder / "Support.swift").write_text(support, encoding="utf-8")
+            (folder / "main.swift").write_text(checks, encoding="utf-8")
+            output = folder / "checks"
+            subprocess.run(["swiftc", "-swift-version", "6", *sources, str(folder / "Support.swift"), str(folder / "main.swift"), "-o", str(output)], cwd=ROOT, check=True)
+            subprocess.run([str(output)], cwd=ROOT, check=True)
+        subprocess.run(["swiftc", "-frontend", "-parse", "-swift-version", "6", "App/DownloadsView.swift", "App/MediaBadgeViews.swift", "App/TMDBViews.swift", *sources], cwd=ROOT, check=True)
 
     def test_version_and_preflight(self):
         project = self.read("project.yml")

@@ -1715,7 +1715,13 @@ struct DownloadPicker: View {
     #if os(iOS)
     // Open expanded for a long checklist, but allow dragging it back down without leaving playback.
     @State private var pickerDetent: PresentationDetent = .large
-    @State private var pickerLabels: [Episode.ID: String] = [:]
+    @StoredSetting("download.picker.fileNames") private var pickerUsesFileNames = false
+    @State private var pickerEntries: [Episode.ID: PickerEntry] = [:]
+    private struct PickerEntry: Sendable {
+        let title: String?
+        let metadata: String?
+        let bytes: Int64?
+    }
     #endif
     #if !os(tvOS)
     /// Select Range (#9799): the first episode's number and how many from there.
@@ -1730,12 +1736,203 @@ struct DownloadPicker: View {
     /// The checklist's natural height, so the sheet fits a few episodes instead of a fixed, mostly empty box.
     @State private var listHeight: CGFloat = 0
     var body: some View { macBody.task { await library.measure() }.modifier(rangePrompt) }
-    #else
-    #if os(iOS)
-    var body: some View { regularBody.modifier(rangePrompt) }
+    #elseif os(iOS)
+    var body: some View { pickerPresentation(iosPickerBody).modifier(rangePrompt) }
+
+    @ViewBuilder private func pickerPresentation<Content: View>(_ content: Content) -> some View {
+        if #available(iOS 18, *), UIDevice.current.userInterfaceIdiom == .pad {
+            content.presentationSizing(.page)
+        } else {
+            content.presentationDetents([.medium, .large], selection: $pickerDetent)
+        }
+    }
+
+    private var knownEpisodes: [Episode] { episodes.filter { pickerEntries[$0.id]?.title != nil } }
+    private var otherEpisodes: [Episode] { episodes.filter { pickerEntries[$0.id]?.title == nil } }
+
+    private var iosPickerBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                Color.clear.aspectRatio(2.0 / 3.0, contentMode: .fit).frame(width: 48)
+                    .overlay { PosterImage(url: video.poster, headers: video.posterHeaders) }
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L10n.text("Cache Episodes")).font(.title2.weight(.bold))
+                    Text(video.displayName).font(.headline).lineLimit(2)
+                    if !flag.isEmpty { Text(SourceLabel(flag).text).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                }
+                Spacer(minLength: 0)
+                Button { dismiss() } label: { Image(systemName: "xmark").font(.body.weight(.semibold)) }
+                    .controlButton().accessibilityLabel(L10n.text("Cancel"))
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { pickerMode.frame(maxWidth: 240); Spacer(minLength: 8); pickerActions }
+                VStack(alignment: .leading, spacing: 8) { pickerMode; pickerActions }
+            }
+            Divider()
+            ScrollView {
+                if pickerUsesFileNames || knownEpisodes.isEmpty {
+                    LazyVStack(spacing: 8) { ForEach(episodes) { pickerFileRow($0) } }
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 10)], spacing: 10) {
+                        ForEach(knownEpisodes) { pickerTile($0) }
+                    }
+                    if !otherEpisodes.isEmpty {
+                        Text(L10n.text("Other")).font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
+                        LazyVStack(spacing: 8) { ForEach(otherEpisodes) { pickerFileRow($0) } }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            ViewThatFits(in: .horizontal) {
+                HStack { pickerSummary; Spacer(minLength: 12); downloadButton }
+                VStack(alignment: .leading, spacing: 8) {
+                    pickerSummary
+                    HStack { Spacer(); downloadButton }
+                }
+            }
+        }
+        .padding(22)
+        .task(id: episodes.map(\.id)) {
+            let items = episodes
+            let entries = await Task.detached(priority: .userInitiated) {
+                let labels = EpisodeLabels.labels(items)
+                let candidates = items.map { episode in
+                    (episode.id, PickerEntry(
+                        title: EpisodeLabels.downloadSelectionTitle(episode.name, label: labels[episode.id]),
+                        metadata: EpisodeFileInfo.summary(episode.name),
+                        bytes: EpisodeFileInfo.estimatedBytes(episode.name)))
+                }
+                let counts = Dictionary(grouping: candidates.compactMap { $0.1.title }, by: { $0 }).mapValues(\.count)
+                // Distinct files with the same short title must stay distinguishable by their full names.
+                return Dictionary(candidates.map { id, entry in
+                    let unique = entry.title.flatMap { counts[$0] == 1 ? $0 : nil }
+                    return (id, PickerEntry(title: unique, metadata: entry.metadata, bytes: entry.bytes))
+                }, uniquingKeysWith: { first, _ in first })
+            }.value
+            if !Task.isCancelled { pickerEntries = entries }
+        }
+        .task { await library.measure() }
+    }
+
+    @ViewBuilder private var pickerMode: some View {
+        if !knownEpisodes.isEmpty {
+            Picker(L10n.text("Episodes"), selection: $pickerUsesFileNames) {
+                Text(L10n.text("Episodes")).tag(false)
+                Text(L10n.text("File Names")).tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+        }
+    }
+
+    private var pickerActions: some View {
+        let all = !available.isEmpty && available.allSatisfy { selection.contains($0.id) }
+        return HStack(spacing: 8) {
+            Button { selection = all ? [] : Set(available.map(\.id)) } label: {
+                Label(L10n.text(all ? "Deselect All" : "Select All"), systemImage: all ? "circle" : "checkmark.circle")
+            }
+            .controlButton().disabled(available.isEmpty)
+            if available.count > 1 { rangeButton.controlButton() }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var pickerSummary: some View {
+        let chosen = episodes.filter { selection.contains($0.id) }
+        let sizes = chosen.compactMap { pickerEntries[$0.id]?.bytes }
+        let total = sizes.reduce(Int64(0)) { sum, bytes in
+            let (next, overflow) = sum.addingReportingOverflow(bytes)
+            return overflow ? Int64.max : next
+        }
+        let unknown = chosen.count - sizes.count
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(L10n.text("%lld selected", chosen.count)).font(.subheadline.weight(.semibold))
+                if !sizes.isEmpty { Text("≈ " + DownloadFormat.size(total)).font(.subheadline.monospacedDigit()) }
+            }
+            HStack(spacing: 8) {
+                if unknown > 0 {
+                    Text(L10n.text("%lld episodes", unknown) + " · " + L10n.text("Size") + ": " + L10n.text("Unknown"))
+                }
+                if let free = library.usage.available { Text(L10n.text("%@ free", DownloadFormat.size(free))) }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func pickerMark(selected: Bool, locked: Bool) -> some View {
+        Image(systemName: locked ? "arrow.down.circle.fill" : selected ? "checkmark.circle.fill" : "circle")
+            .font(.body)
+            .foregroundStyle(locked ? AnyShapeStyle(.tertiary) : selected ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.secondary))
+    }
+
+    private func pickerTile(_ episode: Episode) -> some View {
+        let existing = library.item(for: source(episode))
+        let locked = existing.map { $0.status != .failed } ?? false
+        let selected = selection.contains(episode.id)
+        return Button { pickerToggle(episode) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(pickerEntries[episode.id]?.title ?? episode.name)
+                        .font(.subheadline.weight(.semibold)).lineLimit(2)
+                    Spacer(minLength: 0)
+                    pickerMark(selected: selected, locked: locked)
+                }
+                if let existing, locked {
+                    Text(L10n.text(existing.status == .completed ? "Cached" : "In Queue")).font(.caption).foregroundStyle(.secondary)
+                } else if let metadata = pickerEntries[episode.id]?.metadata {
+                    Text(metadata).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+            .padding(10)
+            .background(selected ? Brand.accent.opacity(0.15) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Brand.accent.opacity(0.6) : Color.primary.opacity(0.06)) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(locked)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityHint(Text(episode.name))
+    }
+
+    private func pickerFileRow(_ episode: Episode) -> some View {
+        let existing = library.item(for: source(episode))
+        let locked = existing.map { $0.status != .failed } ?? false
+        let selected = selection.contains(episode.id)
+        return Button { pickerToggle(episode) } label: {
+            HStack(alignment: .top, spacing: 10) {
+                pickerMark(selected: selected, locked: locked)
+                VStack(alignment: .leading, spacing: 5) {
+                    if let title = pickerEntries[episode.id]?.title {
+                        Text(title).font(.subheadline.weight(.semibold))
+                    }
+                    Text(episode.name).font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let metadata = pickerEntries[episode.id]?.metadata {
+                        Text(metadata).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let existing, locked {
+                        Text(L10n.text(existing.status == .completed ? "Cached" : "In Queue")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(12).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .background(selected ? Brand.accent.opacity(0.15) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(locked)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func pickerToggle(_ episode: Episode) {
+        if selection.contains(episode.id) { selection.remove(episode.id) } else { selection.insert(episode.id) }
+    }
+
     #else
     var body: some View { regularBody }
-    #endif
 
     private var regularBody: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -1974,47 +2171,14 @@ struct DownloadPicker: View {
     }
     #endif
 
+    #if !os(iOS)
     private static var columns: [GridItem] {
-        #if os(iOS) || os(tvOS)
+        #if os(tvOS)
         [GridItem(.flexible())]
         #else
         [GridItem(.adaptive(minimum: 220), spacing: 8)]
         #endif
     }
-
-    #if os(iOS)
-    /// Use the same trustworthy filename labels as the episode picker. For a date-led show, the date or
-    /// episode marker is the title; when nothing can be identified, show the original without a guessed number.
-    private func pickerTitle(_ episode: Episode) -> String? {
-        if let label = EpisodeLabels.pickerTitle(episode.name, label: pickerLabels[episode.id]),
-           label != episode.name, label.count <= 42 { return label }
-        if let key = EpisodeLabels.pickerTitle(episode.name, label: nil), key != episode.name { return key }
-        let label = EpisodeLabels.displayLabel(episode.name)
-        return label == episode.name ? nil : label
-    }
-
-    @ViewBuilder private func pickerName(_ episode: Episode) -> some View {
-        if let title = pickerTitle(episode) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title).font(.subheadline.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let detail = EpisodeFileInfo.summary(episode.name, besides: title) {
-                        Text(detail).font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Text(episode.name).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            Text(episode.name).font(.subheadline)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-    #endif
 
     private func row(_ episode: Episode) -> some View {
         let existing = library.item(for: source(episode))
@@ -2054,6 +2218,7 @@ struct DownloadPicker: View {
         .disabled(locked)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
+    #endif
 }
 
 #if !os(tvOS)

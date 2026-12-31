@@ -33,3 +33,12 @@ import Testing
     #expect(EpisodeFileInfo.playingName(episode: nil, url: file) == "My Show.S01E02.mkv")
     #expect(EpisodeFileInfo.playingName(episode: "", url: stream) == nil)
 }
+
+
+@Test func cachePickerUsesOnlySuppliedSizesAndRecognizableEpisodeNumbers() {
+    #expect(EpisodeFileInfo.estimatedBytes("[2.9GB]Show.S01E01.mkv") == 2_900_000_000)
+    #expect(EpisodeFileInfo.estimatedBytes("[1.5GiB]Show.S01E02.mkv") == 1_610_612_736)
+    #expect(EpisodeFileInfo.estimatedBytes("第10集 60M") == nil)
+    #expect(EpisodeLabels.downloadSelectionTitle("Show.S01E01.mkv", language: "en")?.contains("1") == true)
+    #expect(EpisodeLabels.downloadSelectionTitle("A very long movie without an episode marker.mkv") == nil)
+}

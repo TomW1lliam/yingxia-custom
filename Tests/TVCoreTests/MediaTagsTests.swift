@@ -101,3 +101,19 @@ private func badges(_ name: String) -> [String] { MediaTags(name).badges.map(\.t
     #expect(MediaBadgeSetting.text([.codec, .resolution]) == "resolution,codec")
     #expect(MediaBadgeSetting.hidden(MediaBadgeSetting.text(hidden)) == hidden)
 }
+
+
+@Test func playbackEpisodesShowOnlyExplicit60FPS() {
+    let source = "S01E01.2160p.HDR10.Atmos.60fps.H.265.mkv"
+    let detail = EpisodeFileInfo.detail(source, besides: "第1集", badges: true)
+    #expect(Array(MediaBadge.episodeCoverOrder(detail?.badges ?? []).prefix(3)).map(\.text) == ["4K", "H.265", "60FPS"])
+    #expect(EpisodeFileInfo.detail(source, besides: "第1集 · 60FPS", badges: true)?.badges.contains(where: { $0.text == "60FPS" }) == true)
+    for suffix in ["23.976fps", "24fps", "25fps", "29.97fps", "30fps", "50fps", "59.94fps", "120fps", "60M", "2160p60.5"] {
+        let badges = EpisodeFileInfo.detail("Show.E01.\(suffix).H.265.mkv", badges: true)?.badges ?? []
+        #expect(!badges.contains(where: { $0.kind == .frameRate }), suffix)
+    }
+    for suffix in ["60fps", "60 FPS", "60帧", "60.0fps", "2160p60"] {
+        #expect(EpisodeFileInfo.detail("Show.E01.\(suffix).mkv", badges: true)?.badges.contains(where: { $0.text == "60FPS" }) == true, suffix)
+    }
+    #expect(!MediaBadge.episodeCoverOrder([MediaBadge(kind: .frameRate, text: "120FPS")]).contains(where: { $0.kind == .frameRate }))
+}

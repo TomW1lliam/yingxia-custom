@@ -63,6 +63,43 @@ struct MediaBadgeRow: View {
     }
 }
 
+/// In playback, the 60FPS badge must survive the usual three-badge limit and narrow episode covers.
+struct EpisodeCoverBadges: View {
+    let badges: [MediaBadge]
+    @AppStorage(MediaBadgeSetting.key) private var showsMediaBadges = true
+    @StoredSetting(MediaBadgeSetting.hiddenKey) private var hiddenKinds = ""
+    var body: some View {
+        let shown = MediaBadge.episodeCoverOrder(MediaBadgeSetting.shown(badges, hidden: MediaBadgeSetting.hidden(hiddenKinds)))
+        if showsMediaBadges, !shown.isEmpty {
+            if let fps = shown.first(where: { $0.kind == .frameRate }) {
+                let core = shown.filter { $0.kind == .resolution || $0.kind == .codec || $0.kind == .frameRate }
+                ViewThatFits(in: .horizontal) {
+                    line(core)
+                    VStack(alignment: .leading, spacing: 3) {
+                        let other = core.filter { $0.kind != .frameRate }
+                        if !other.isEmpty { line(other) }
+                        line([fps])
+                    }
+                    line([fps])
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(core.map(\.text).joined(separator: ", "))
+            } else {
+                MediaBadgeRow(badges: shown, size: MediaBadgeMetrics.poster, onPicture: true, limit: 3)
+            }
+        }
+    }
+
+    private func line(_ values: [MediaBadge]) -> some View {
+        HStack(spacing: MediaBadgeMetrics.poster * 0.4) {
+            ForEach(values) { badge in
+                MediaBadgeLabel(text: badge.short, size: MediaBadgeMetrics.poster, onPicture: true)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
 /// The small line under an episode: its badges and size ("[4K] [DV] 5.2G") with Media Badges on, else the text line
 /// ("4K · 5.2G", #620).
 struct EpisodeFileDetail: View {
