@@ -110,10 +110,10 @@ private func badges(_ name: String) -> [String] { MediaTags(name).badges.map(\.t
     #expect(EpisodeFileInfo.detail(source, besides: "第1集 · 60FPS", badges: true)?.badges.contains(where: { $0.text == "60FPS" }) == true)
     for suffix in ["23.976fps", "24fps", "25fps", "29.97fps", "30fps", "50fps", "59.94fps", "120fps", "60M", "2160p60.5"] {
         let badges = EpisodeFileInfo.detail("Show.E01.\(suffix).H.265.mkv", badges: true)?.badges ?? []
-        #expect(!badges.contains(where: { $0.kind == .frameRate }), suffix)
+        #expect(!badges.contains(where: { $0.kind == .frameRate }), "\(suffix)")
     }
     for suffix in ["60fps", "60 FPS", "60帧", "60.0fps", "2160p60"] {
-        #expect(EpisodeFileInfo.detail("Show.E01.\(suffix).mkv", badges: true)?.badges.contains(where: { $0.text == "60FPS" }) == true, suffix)
+        #expect(EpisodeFileInfo.detail("Show.E01.\(suffix).mkv", badges: true)?.badges.contains(where: { $0.text == "60FPS" }) == true, "\(suffix)")
     }
     #expect(!MediaBadge.episodeCoverOrder([MediaBadge(kind: .frameRate, text: "120FPS")]).contains(where: { $0.kind == .frameRate }))
 }
