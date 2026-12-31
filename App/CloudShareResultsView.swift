@@ -2,8 +2,8 @@
 import SwiftUI
 import TVCore
 
-/// The iPad first sees providers and unique share counts, then the original resource titles and
-/// source-reported update times. The share URL and account credentials are never displayed or logged.
+/// The iPad first sees providers and unique share counts, then the original resource titles
+/// without unsupported timestamp metadata. The share URL and account credentials are never displayed or logged.
 struct CloudShareResultsView: View {
     let title: String
     let result: CloudShareCatalogResult
@@ -67,7 +67,7 @@ private struct CloudShareProviderCard: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         .contentShape(Rectangle())
     }
 }
@@ -97,15 +97,10 @@ struct CloudShareProviderFolderCards: View {
 
 private struct CloudShareResourceRow: View {
     let title: String
-    let updated: CloudShareTimestamp?
     var body: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 7) {
-                Text(title).font(.body.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(updated.map { "更新于 " + $0.display } ?? "更新时间未知")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            Text(title).font(.body.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         }
@@ -131,7 +126,7 @@ struct CloudShareFolderResourceRows: View {
                         CatalogDestination(video: video, client: client)
                     }
                 } label: {
-                    CloudShareResourceRow(title: video.name, updated: CloudShareTimestamp(video.updatedAt))
+                    CloudShareResourceRow(title: video.name)
                 }
                 .buttonStyle(.plain)
                 .onAppear { onVisible(video) }
@@ -139,7 +134,7 @@ struct CloudShareFolderResourceRows: View {
                 if video.id != entries.last?.id { Divider().padding(.horizontal, 16) }
             }
         }
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         .accessibilityIdentifier("share.resources")
     }
 }
@@ -222,7 +217,7 @@ private struct CloudShareResourceList: View {
                                                     allowsShareGrouping: false)
                                 }
                             } label: {
-                                CloudShareResourceRow(title: resource.title, updated: resource.updated)
+                                CloudShareResourceRow(title: resource.title)
                             }
                             .buttonStyle(.plain)
                             // Use an ordinal marker rather than including possibly sensitive share IDs.
@@ -231,7 +226,7 @@ private struct CloudShareResourceList: View {
                         }
                     }
                 }
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
             }
             .frame(maxWidth: 980, alignment: .leading)
             .padding(24)

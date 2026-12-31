@@ -715,6 +715,13 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     }
     /// `visibleFavorites`, of one kind.
     func visibleFavorites(_ kind: FavoriteKind) -> [FavoriteItem] { visibleFavorites.filter { $0.kind == kind } }
+    /// Favorites `visibleFavorites` hides because their source is off or gone (#10240, #10031): kept, not
+    /// deleted, so the Favorites page can still show them under Source Unavailable and search the current
+    /// sources by title. Empty before a subscription loads, when nothing is hidden either.
+    var unavailableFavorites: [FavoriteItem] {
+        let visible = Set(visibleFavorites.map(\.key))
+        return favorites.items.filter { !visible.contains($0.key) }
+    }
     /// Favorites for the home row. Music favorites live in the music section's Liked Songs (#5825), and favorite
     /// channels in Live TV's Favorite Channels, so neither shows here (#10541).
     /// Of the folder chosen for the row, when one is (#8396).
@@ -2223,7 +2230,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         // General and appearance
         "iconStyle": .string, "colorTheme": .string, "showsMediaBadges": .bool, MediaBadgeSetting.hiddenKey: .string, "content.appScript": .bool,
         CoverShapePreference.key: .string, HeroTintPreference.key: .bool, HomeHeroPosterPreference.key: .bool, PosterTitlePreference.key: .bool,
-        "subscriptions.autoUpdateInterval": .int, "followUpdateAlertsEnabled": .bool, "showsHistoryFileDetails": .bool, "live.onAirBadges": .bool,
+        "subscriptions.autoUpdateInterval": .int, "followUpdateAlertsEnabled": .bool, "showsHistoryFileDetails": .bool, "live.onAirBadges": .bool, "favorites.hideOfflineLive": .bool,
         WatchNowHeroTitle.key: .string, BaiduQuality.key: .string,
         // The Music page's Edit Layout (#9128)
         MusicHomeSection.orderKey: .string, MusicHomeSection.hiddenKey: .string, MusicBrowse.hiddenShelvesKey: .string,
@@ -2236,7 +2243,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         "playback.qualityDefault": .string, "player.playbackSpeed": .double, "player.fineSpeedControl": .bool, "player.controlsStyle": .string,
         "player.skipAds": .bool, CloudflareCheckWindows.key: .bool, "player.showsTags": .bool, "live.playLastChannel": .bool, LiveChannelZap.selectKey: .bool, "live.mergePlaylists": .bool, ChannelLogoAddress.key: .string,
         "videoSDRToHDRStrength": .string, "player.networkSpeed": .bool, "player.infoHideAfter": .double,
-        "player.bufferAhead": .int, PreferredCloudLine.key: .string,
+        "player.bufferAhead": .int, BufferAhead.capKey: .int, PreferredCloudLine.key: .string,
         // Return to Video Page at End (#1827).
         PlaybackEndReturn.key: .bool,
         PlayerButtons.sourceKey: .bool,
@@ -2603,11 +2610,14 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         guard let subscription, subscription.sites.filter(\.isCloudFiles) != CloudFilesSource.sites() else { return }
         rebuildSubscription()
     }
-    func searchVideos(_ title: String) {
+    /// `scope` keeps the search to one subscription (#10843); without it every source is asked.
+    func searchVideos(_ title: String) { searchVideos(title, within: nil) }
+    func searchVideos(_ title: String, within scope: SubscriptionSearchScope?) {
         guard let config = subscription else { return }
         let keyword = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
         rememberVideoSearch(keyword)
+        searchModel.limit(to: scope)
         searchModel.search(keyword, config: config) { [weak self] site in
             self?.leftOutOfSearch(site, origin: config.origin) ?? false
         }
@@ -2618,6 +2628,8 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     }
     /// Global Search with its field, for a button on another page; Back returns to `origin` (#2830).
     func openSearch(from origin: AppSection) {
+        // Asked for Global Search itself, so an earlier search's one subscription doesn't carry over.
+        if searchModel.scope != nil { searchModel.reset() }
         sectionBeforeSearch = origin
         videoSearches += 1
         section = .search
@@ -2763,6 +2775,15 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         hiddenSources.contains(site, origin: origin) || !searchSources.includes(site, origin: origin)
     }
 
+    /// The scope for searching only the subscription whose page `group` is, when it has a source to ask.
+    func searchScope(ofGroup group: String) -> SubscriptionSearchScope? {
+        guard let config = subscription, let entry = subscriptions.first(where: { $0.address == group }),
+              let origin = documents[group]?.origin else { return nil }
+        let scope = SubscriptionSearchScope(origin: origin, title: entry.title)
+        let asks = config.sites.contains { scope.contains($0) && $0.searchable && $0.canBrowse(jarURL: config.spiderURL) && !leftOutOfSearch($0, origin: config.origin) }
+        return asks ? scope : nil
+    }
+
     // Resolve all folders once per merge or membership change, even when all subscriptions are off.
     @ObservationIgnored private var folderCache: (subscription: Int, folders: Int, keys: [String: Set<String>])?
 
@@ -2793,6 +2814,23 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         rememberSiteLists(stamp)
         groupsCache[includeHidden] = groups
         return groups
+    }
+
+    @ObservationIgnored private var recentGroupsCache: (stamp: String, history: VisibleStamp, groups: [SourceGroup])?
+
+    /// The groups the Sources page lists: with Recently Watched First on (#10932), each group's latest watched sources
+    /// lead. Only that page: the source Watch Now opens on and the order of searches stay as they are.
+    func listedSourceGroups() -> [SourceGroup] {
+        let groups = sourceGroups(includeHidden: false)
+        guard sourceOrder.recentFirst, !sourceOrder.enabled, let config = subscription else { return groups }
+        let stamp = currentSiteListStamp()
+        let history = VisibleStamp(history: playbackHistory.revision, favorites: favorites.revision,
+                                   hidden: hiddenSources.revision, historyHidden: hiddenHistorySources.revision,
+                                   subscription: subscriptionRevision, mergesSources: false)
+        if let cached = recentGroupsCache, cached.stamp == stamp, cached.history == history { return cached.groups }
+        let arranged = RecentSourceOrder(unmergedHistory).arrange(groups, origin: config.origin)
+        recentGroupsCache = (stamp, history, arranged)
+        return arranged
     }
 
     func catalogChannel(_ resolved: Channel, video: Video, episode: Episode, client: CatalogClient,

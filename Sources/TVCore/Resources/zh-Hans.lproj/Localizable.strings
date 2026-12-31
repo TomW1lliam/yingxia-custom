@@ -5507,3 +5507,30 @@
 "Last Opened Page" = "上次打开的页面";
 "Show in One Row" = "单行显示";
 "Show as Cards" = "以卡片显示";
+
+"Video Sources" = "视频源";
+"Film and TV Charts" = "影视热榜";
+"Overall Chart" = "综合热榜";
+"Chart Refresh Interval" = "榜单更新频率";
+"Every %lld hours" = "每 %lld 小时";
+"Charts temporarily unavailable" = "热榜暂不可用";
+"Not Yet Rated" = "暂无评分";
+
+"Recently Watched First" = "最近观看的源优先";
+"In each group, the sources you watched last come first, going by Playback History." = "在每个分组内，按播放历史把最近观看的源排在前面。";
+"Videos from this subscription only" = "只在此订阅中找影片";
+"Buffer Storage Limit" = "预缓冲空间上限";
+"Default (%@)" = "默认（%@）";
+"Hide Off-Air Rooms" = "隐藏未开播直播间";
+"All favorite live rooms are off air." = "收藏的直播间均未开播。";
+"Source Unavailable" = "来源不可用";
+"These favorites' source is off or gone. Tap one to search the current sources by title." = "这些收藏的来源已关闭或已删除。点按任意一条，按片名在当前源中重新搜索。";
+"Soft White" = "柔和白";
+"Light Gray" = "浅灰色";
+"Override ASS Style" = "覆盖 ASS 字幕样式";
+"%lld / %lld sources" = "%lld / %lld 个来源";
+"No Matching Options" = "没有匹配的选项";
+"Landscape Covers (Fill)" = "横版（铺满）";
+"CatPaw runtime files are missing." = "猫源运行组件缺失。";
+"CatPaw runtime could not load. Check the app signature." = "猫源运行组件无法加载，请检查应用签名。";
+"CatPaw runtime entry point is missing." = "猫源运行组件缺少启动入口。";

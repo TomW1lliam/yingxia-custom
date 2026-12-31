@@ -19,9 +19,12 @@ public enum SearchSuggestions {
 
     /// What is popular now, for an empty search field.
     public static func trending(session: URLSession = .shared, now: Date = Date()) async -> [String] {
-        guard let url = URL(string: "https://api.web.360kan.com/v1/rank?cat=1&size=50"),
-              let data = await fetch(url, headers: ["Referer": "https://www.360kan.com/rank/general"], session: session) else { return [] }
-        return recentTitles(in: data, now: now)
+        let featured = try? await TMDBCatalog.page(.featured, session: session)
+        if let featured, !featured.items.isEmpty {
+            return Array(featured.items.prefix(limit).map(\.displayName))
+        }
+        let fallback = try? await TMDBCatalog.page(.trending, session: session)
+        return Array((fallback?.items ?? []).prefix(limit).map(\.displayName))
     }
 
     /// How far back a title on the chart may have come out and still count as new.

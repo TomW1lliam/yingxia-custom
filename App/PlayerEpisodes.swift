@@ -578,6 +578,8 @@ struct EpisodeSheetLayoutButton: View {
     var body: some View {
         Button { listOnly.toggle() } label: {
             Image(systemName: listOnly ? "square.grid.2x2" : "list.bullet")
+                .renderingMode(.template)
+                .foregroundStyle(.primary)
         }
         .help(title)
         .accessibilityLabel(title)

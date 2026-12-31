@@ -36,7 +36,8 @@ public actor EmbeddedNodeHost {
 
     public func request(site: Site, bundleURL: URL, params: [String: String], http: HTTPClient, origin: URL) async throws -> [String: JSONValue] {
         guard Self.available else {
-            throw TVError.unsupported(L10n.text("This device can't run CatPawOpen sources."))
+            Diagnostics.shared.record(.error, "node.start", "NodeMobile framework or NodeHost/main.mjs missing from installed bundle")
+            throw TVError.unsupported(L10n.text("CatPaw runtime files are missing."))
         }
         async let settings = PluginDownloads.shared.settings(beside: bundleURL, http: http)
         let (data, md5) = try await PluginDownloads.shared.plugin(at: bundleURL, http: http)
@@ -282,11 +283,18 @@ public actor EmbeddedNodeHost {
     private static func launch() async throws -> Control {
         typealias NodeStart = @convention(c) (Int32, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?) -> Int32
         guard let main = Bundle.main.url(forResource: "main", withExtension: "mjs", subdirectory: "NodeHost"),
-              let library = Bundle.main.privateFrameworksURL?.appendingPathComponent("NodeMobile.framework/NodeMobile"),
-              let handle = dlopen(library.path, RTLD_NOW), let symbol = dlsym(handle, "node_start") else {
-            let reason = dlerror().map { String(cString: $0) } ?? "missing files"
-            Diagnostics.shared.record(.error, "node.start", reason)
-            return Control(error: L10n.text("This device can't run CatPawOpen sources."))
+              let library = Bundle.main.privateFrameworksURL?.appendingPathComponent("NodeMobile.framework/NodeMobile") else {
+            Diagnostics.shared.record(.error, "node.start", "missing runtime files")
+            return Control(error: L10n.text("CatPaw runtime files are missing."))
+        }
+        guard let handle = dlopen(library.path, RTLD_NOW) else {
+            Diagnostics.shared.record(.error, "node.start", dlerror().map { String(cString: $0) } ?? "dlopen failed")
+            return Control(error: L10n.text("CatPaw runtime could not load. Check the app signature."))
+        }
+        guard let symbol = dlsym(handle, "node_start") else {
+            Diagnostics.shared.record(.error, "node.start", dlerror().map { String(cString: $0) } ?? "node_start missing")
+            dlclose(handle)
+            return Control(error: L10n.text("CatPaw runtime entry point is missing."))
         }
         let nodeStart = unsafeBitCast(symbol, to: NodeStart.self)
         let file = storageRoot.appendingPathComponent("control.json")

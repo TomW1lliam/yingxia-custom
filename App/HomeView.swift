@@ -52,7 +52,7 @@ struct UnifiedWatchPage: View {
                     .foregroundStyle(selected ? Brand.accent : Color.secondary)
                     .frame(minHeight: 36)
                 Capsule().fill(selected ? Brand.accent : Color.clear)
-                    .frame(height: 3)
+                    .frame(width: 26, height: 3)
             }
             .frame(minWidth: 64, minHeight: 44)
             .contentShape(Rectangle())
@@ -70,6 +70,17 @@ struct HomeView: View {
     private var openSection = SectionOpener()
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @StoredSetting(HomeHeroPosterPreference.key) private var showsHomeHeroPoster = HomeHeroPosterPreference.standard
+    @StoredSetting(HeroTintPreference.key) private var usesPosterTint = HeroTintPreference.standard
+    @State private var tabletHero = WatchNowHeroState()
+    private var tablet: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var tabletFeatured: PlaybackHistoryEntry? {
+        guard tablet, showsContinueWatching else { return nil }
+        return store.continueWatching.first
+    }
+    private var tabletPaint: DiscoverPaint? {
+        tabletFeatured.flatMap { tabletHero.paints[$0.id] }
+    }
     #endif
     #if os(tvOS)
     @FocusState private var primaryFocused: Bool
@@ -91,8 +102,8 @@ struct HomeView: View {
             classic
         }
         #elseif os(iOS)
-        // iPhone (and an iPad's narrow window) lays Watch Now out as Discover; a full iPad keeps its grid for now.
-        if let config = store.subscription, settled, sizeClass == .compact {
+        // iPhone retains its cover-led page; iPad uses the compact adaptive fused-history shelf at every width.
+        if let config = store.subscription, settled, sizeClass == .compact, !tablet {
             WatchNowPhonePage(config: config, sections: shownSections, embeddedInWatch: embeddedInWatch)
                 .historyDetailsDestination()
                 .overlay { if shownSections.isEmpty && noAddedRows { allHidden } }
@@ -145,7 +156,7 @@ struct HomeView: View {
                         if let config = store.subscription, !settled, showsPlaceholder(config) {
                             placeholders(config)
                         } else {
-                            sections
+                            sections(width: proxy.size.width)
                         }
                     }
                     .pageContainer()
@@ -156,6 +167,24 @@ struct HomeView: View {
                 #endif
             }
         }
+        #if os(iOS)
+        .background(alignment: .top) {
+            if tablet, usesPosterTint, let paint = tabletPaint {
+                LinearGradient(colors: [paint.color.opacity(0.28), paint.color.opacity(0.08), .clear],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 440).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .task(id: "\(tabletFeatured?.id ?? "")|\(showsHomeHeroPoster || usesPosterTint)") {
+            guard tablet, showsHomeHeroPoster || usesPosterTint, let entry = tabletFeatured else {
+                tabletHero = WatchNowHeroState()
+                return
+            }
+            // Retain only the current title locally; the shared painter owns a bounded reusable cache.
+            if tabletHero.selected != entry.id { tabletHero = WatchNowHeroState() }
+            await tabletHero.load([entry], wide: true)
+        }
+        #endif
         .screenBackdrop()
         .festivalCelebration()
         .historyDetailsDestination()
@@ -213,7 +242,7 @@ struct HomeView: View {
             || (showsLiveTV && !store.liveSources.isEmpty)
     }
 
-    @ViewBuilder private var sections: some View {
+    @ViewBuilder private func sections(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
             if let config = store.subscription {
                 #if !os(tvOS)
@@ -223,7 +252,7 @@ struct HomeView: View {
                 // In the viewer's order, with the sources they added (#3808).
                 ForEach(store.watchNowRows(config, shown: shownSections)) { row in
                     switch row {
-                    case .section(let section): classicSection(section, config)
+                    case .section(let section): classicSection(section, config, width: width)
                     case .source(let site): WatchNowClassicSourceRow(site: site, config: config)
                     case .custom(let site, let custom): WatchNowCustomRow(site: site, custom: custom, config: config, classic: true)
                     }
@@ -233,17 +262,17 @@ struct HomeView: View {
                    noAddedRows { allHidden }
                 WatchNowEditButton()
             } else {
-                if showsContinueWatching, !store.continueWatching.isEmpty { continueWatching(store.continueWatching) }
+                if showsContinueWatching, !store.continueWatching.isEmpty { continueWatching(store.continueWatching, width: width) }
                 welcome
             }
         }
     }
 
-    @ViewBuilder private func classicSection(_ section: HomeSection, _ config: Subscription) -> some View {
+    @ViewBuilder private func classicSection(_ section: HomeSection, _ config: Subscription, width: CGFloat) -> some View {
         switch section {
         case .upNext: EmptyView()
         case .continueWatching:
-            if !store.continueWatching.isEmpty { continueWatching(store.continueWatching) }
+            if !store.continueWatching.isEmpty { continueWatching(store.continueWatching, width: width) }
         case .pinnedSources:
             if store.orderedSites(config).contains(where: { store.pinnedSources.contains($0, origin: config.origin) }) { pinnedSources(config) }
         case .recommendations: RecommendationsView(config: config, groupedWatch: embeddedInWatch)
@@ -430,7 +459,7 @@ struct HomeView: View {
         }
     }
 
-    private func continueWatching(_ entries: [PlaybackHistoryEntry]) -> some View {
+    private func continueWatching(_ entries: [PlaybackHistoryEntry], width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: Layout.headerSpacing) {
             // SectionHeader only takes a title button, so the delete sits beside it (#3520):
             // clearing history lived only inside the history page, behind its "…" menu.
@@ -439,22 +468,109 @@ struct HomeView: View {
                 Spacer()
                 Button { confirmsClearHistory = true } label: {
                     Label(L10n.text("Clear history"), systemImage: "trash").labelStyle(.iconOnly)
+                        #if !os(tvOS)
+                        .frame(width: SourceStrip.controlSize, height: SourceStrip.controlSize)
+                        .glassOrFill(.regular.interactive(), Color.primary.opacity(0.06), in: Circle())
+                        .contentShape(Circle())
+                        #endif
                 }
-                .buttonStyle(.plain).frame(width: 44, height: 44)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("home.continueWatching.clearHistory")
                 .historyDeleteConfirmation(isPresented: $confirmsClearHistory) {
                     store.removeHistory(Set(store.visibleHistory.map(\.id)))
                 }
             }
-            ChipRow {
-                HStack(spacing: Layout.cardSpacing) {
-                    ForEach(entries.prefix(12)) {
-                        HistoryCard(entry: $0, posterAspectRatio: HistoryMetrics.landscapeShape, cardWidth: HistoryMetrics.landscapeCard)
-                    }
-                }.padding(.vertical, 6)
+            #if os(iOS)
+            if tablet, showsHomeHeroPoster, let entry = entries.first, let paint = tabletPaint {
+                tabletWatchShelf(entry: entry, paint: paint, remaining: Array(entries.dropFirst()), width: width)
+            } else {
+                compactWatchShelf(entries)
             }
+            #else
+            compactWatchShelf(entries)
+            #endif
         }
     }
+
+    private func compactWatchShelf(_ entries: [PlaybackHistoryEntry]) -> some View {
+        ChipRow {
+            HStack(spacing: Layout.cardSpacing) {
+                ForEach(entries.prefix(12)) {
+                    HistoryCard(entry: $0, posterAspectRatio: HistoryMetrics.landscapeShape, cardWidth: HistoryMetrics.landscapeCard)
+                }
+            }.padding(.vertical, 6)
+        }
+    }
+
+    #if os(iOS)
+    // One featured title and the remaining history share the section; no extra full-width hero or duplicate card.
+    @ViewBuilder private func tabletWatchShelf(entry: PlaybackHistoryEntry, paint: DiscoverPaint, remaining: [PlaybackHistoryEntry], width: CGFloat) -> some View {
+        let available = max(240, min(width, Layout.maxWidth) - Layout.gutter * 2)
+        if available >= 680, !remaining.isEmpty {
+            let featuredWidth = min(available * 0.55, 640)
+            let height = min(280, max(184, featuredWidth * 0.49))
+            let rest = available - featuredWidth - Layout.cardSpacing
+            let tileWidth = max(100, (rest - Layout.cardSpacing) / 2)
+            HStack(alignment: .top, spacing: Layout.cardSpacing) {
+                tabletFeaturedCard(entry, paint: paint, width: featuredWidth, height: height)
+                LazyVGrid(columns: [GridItem(.fixed(tileWidth), spacing: Layout.cardSpacing), GridItem(.fixed(tileWidth))], spacing: 8) {
+                    ForEach(remaining.prefix(4)) { recent in
+                        tabletRecentCard(recent, width: tileWidth, height: (height - 8) / 2)
+                    }
+                }.frame(height: height, alignment: .top)
+            }
+            .accessibilityIdentifier("home.tablet.fusedHistory")
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                tabletFeaturedCard(entry, paint: paint, width: available, height: min(230, max(150, available * 0.43)))
+                if !remaining.isEmpty { compactWatchShelf(remaining) }
+            }
+            .accessibilityIdentifier("home.tablet.fusedHistory")
+        }
+    }
+
+    private func tabletFeaturedCard(_ entry: PlaybackHistoryEntry, paint: DiscoverPaint, width: CGFloat, height: CGFloat) -> some View {
+        Button { store.resume(entry) } label: {
+            ZStack(alignment: .bottomLeading) {
+                Color.black
+                Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
+                    .frame(width: width, height: height).clipped()
+                LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .center, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(entry.context.displayVideoName).font(.title2.weight(.bold)).lineLimit(2)
+                    Text(HistoryFormat.status(entry)).font(.caption).lineLimit(1)
+                    Label(L10n.text("Resume"), systemImage: "play.fill")
+                        .font(.subheadline.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(.white.opacity(0.22), in: Capsule())
+                }
+                .foregroundStyle(.white).padding(15)
+            }
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("home.tablet.featuredResume")
+    }
+
+    private func tabletRecentCard(_ entry: PlaybackHistoryEntry, width: CGFloat, height: CGFloat) -> some View {
+        Button { store.resume(entry) } label: {
+            ZStack(alignment: .bottomLeading) {
+                Color.primary.opacity(0.08)
+                PosterImage(url: entry.context.poster, headers: entry.context.posterHeaders ?? [:], shape: HistoryMetrics.landscapeShape)
+                LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.context.displayVideoName).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(EpisodeLabels.historyLabel(entry.context.episodeName, showsDetails: false)).font(.caption2).lineLimit(1)
+                }
+                .foregroundStyle(.white).padding(8)
+            }
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("home.tablet.recentResume")
+    }
+    #endif
 
     private var favorites: some View {
         VStack(alignment: .leading, spacing: Layout.headerSpacing) {

@@ -146,7 +146,7 @@ struct SitesView: View {
     var body: some View {
         Group {
             if let config = store.subscription {
-                let all = store.sourceGroups(includeHidden: false)
+                let all = store.listedSourceGroups()
                 let hiddenGroup = all.first { $0.kind == .hidden }
                 let hiddenCount = hiddenGroup?.sites.count ?? 0
                 let limit: Set<String>? = pick == nil ? nil : Set(pickable.map(\.key)).union(hiddenWhenOpened ?? [])
@@ -210,7 +210,11 @@ struct SitesView: View {
                         // chips live in the pinned top bar (#2364), not here: inside this stack they scrolled
                         // away with the site list, so a long group left no way back to the other subscriptions.
                         // A search finds sources by name; the first row looks for the videos instead (#974).
-                        if pick == nil, !query.isEmpty { SearchVideosRow(query: query) }
+                        if pick == nil, !query.isEmpty {
+                            // On one subscription's page, its own sources first (#10843).
+                            if let only, let scope = store.searchScope(ofGroup: only) { SearchVideosRow(query: query, scope: scope) }
+                            SearchVideosRow(query: query)
+                        }
                         #endif
                         // A group of the viewer's own with nothing in it yet: it stays until deleted, so say how to fill it.
                         if pick == nil, query.isEmpty, let folder = openFolder, visibleGroups.isEmpty {
@@ -1262,6 +1266,7 @@ struct ReorderAutoscroll: UIViewRepresentable {
 /// Search, which looks through every source for the video (#974).
 private struct SearchVideosRow: View {
     let query: String
+    var scope: SubscriptionSearchScope? = nil
     @Environment(Store.self) private var store
     @Environment(\.dismissSearch) private var dismissSearch
     var body: some View {
@@ -1271,13 +1276,13 @@ private struct SearchVideosRow: View {
             // Cancel (#2792).
             let words = query
             dismissSearch()
-            store.searchVideos(words)
+            store.searchVideos(words, within: scope)
         } label: {
             HStack(spacing: 14) {
                 IconTile(symbol: "magnifyingglass", tint: Brand.accent, size: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(L10n.text("Search for \u{201C}%@\u{201D}", query)).font(.headline).foregroundStyle(.primary).lineLimit(1)
-                    Text(L10n.text("Videos from every source")).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(L10n.text(scope == nil ? "Videos from every source" : "Videos from this subscription only")).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
@@ -1287,7 +1292,7 @@ private struct SearchVideosRow: View {
         }
         .buttonStyle(.plain)
         .contentPanel(cornerRadius: 22)
-        .accessibilityIdentifier("sources.searchVideos")
+        .accessibilityIdentifier(scope == nil ? "sources.searchVideos" : "sources.searchVideos.subscription")
     }
 }
 
@@ -1304,7 +1309,7 @@ struct SourceSearchMatches: View {
     #endif
 
     var body: some View {
-        let groups = store.sourceGroups(includeHidden: false).filtered(by: query, groupText: store.subscriptionNotes)
+        let groups = store.listedSourceGroups().filtered(by: query, groupText: store.subscriptionNotes)
         VStack(alignment: .leading, spacing: Layout.cardSpacing) {
             SearchVideosRow(query: query)
             if groups.isEmpty {
@@ -1990,6 +1995,11 @@ struct SourceOrderCard: View {
         VStack(alignment: .leading, spacing: 8) {
             TVSettingsToggle(title: L10n.text("Custom Search Order"), detail: detail, isOn: enabled)
                 .accessibilityIdentifier("sources.order.toggle")
+            if !store.sourceOrder.enabled {
+                TVSettingsToggle(title: L10n.text("Recently Watched First"), detail: L10n.text("In each group, the sources you watched last come first, going by Playback History."),
+                                 isOn: Binding { store.sourceOrder.recentFirst } set: { store.sourceOrder.recentFirst = $0 })
+                    .accessibilityIdentifier("sources.order.recent")
+            }
             if store.sourceOrder.enabled {
                 Button(action: arrange) {
                     TVSettingsRowLabel(title: L10n.text("Arrange Sources"), chevron: true) { SourceOrderPreview(sites: sites) }
@@ -2221,6 +2231,18 @@ struct SourceOrderEditor: View {
                             .listRowBackground(Surface())
                             #endif
                             .accessibilityIdentifier("sources.order.speed")
+                    } else {
+                        Toggle(isOn: Binding { store.sourceOrder.recentFirst } set: { store.sourceOrder.recentFirst = $0 }) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L10n.text("Recently Watched First"))
+                                Text(L10n.text("In each group, the sources you watched last come first, going by Playback History.")).font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        .settingsSwitch()
+                        .accessibilityIdentifier("sources.order.recent")
+                        #if os(iOS)
+                        .listRowBackground(Surface())
+                        #endif
                     }
                 }
                 if store.sourceOrder.enabled {
@@ -2764,6 +2786,7 @@ private struct SiteContentView: View {
     @State private var naming: Site?
     /// Whether this page shows videos in a single-column list so full titles fit (#4546).
     @StoredSetting("site.videos.list") private var listLayout = false
+    @StoredSetting(CatalogPosterSize.key) private var posterSize = CatalogPosterSize.medium
     #endif
     /// The source as the subscription shows it now: renamed on this page, it keeps its key and takes the new name.
     private var shownSite: Site { store.subscription?.sites.first { $0.key == site.key } ?? site }
@@ -2888,7 +2911,7 @@ private struct SiteContentView: View {
                         if browser.busy {
                             LoadingCard { .source(site, origin: origin, title: L10n.text("Loading source content…")) }
                         }
-                        if initialLoading { PosterSkeletonGrid(landscape: expectsBilibiliTiles).loadingFocus { dismiss() } }
+                        if initialLoading { PosterSkeletonGrid(landscape: expectsBilibiliTiles, size: gridSize).loadingFocus { dismiss() } }
                         if let error = browser.error {
                             let shown = ErrorPresentation.summarize(error, fallback: L10n.text("Try again, or choose another source to keep watching."))
                             // A drive that refused its saved sign-in says so and leads to signing in again (#8208); a
@@ -3033,6 +3056,18 @@ private struct SiteContentView: View {
                                 Label(L10n.text(listLayout ? "Show as Grid" : "Show as List"), menuIcon: listLayout ? "square.grid.2x2" : "list.bullet")
                             }
                             .accessibilityIdentifier("source.layout")
+                            if !listLayout {
+                                Picker(L10n.text("Poster Size"), selection: $posterSize) {
+                                    ForEach(CatalogPosterSize.allCases) { size in
+                                        switch size {
+                                        case .large: Text(L10n.text("Large")).tag(size)
+                                        case .medium: Text(L10n.text("Medium")).tag(size)
+                                        case .small: Text(L10n.text("Small")).tag(size)
+                                        }
+                                    }
+                                }.pickerStyle(.menu)
+                                .accessibilityIdentifier("source.posterSize")
+                            }
                         }
                         // Its own name and note (#7202), with the subscription's name beside them.
                         Button { naming = shownSite } label: { Label(L10n.text("Name & Note"), menuIcon: "pencil") }
@@ -3127,7 +3162,7 @@ private struct SiteContentView: View {
         [origin.absoluteString, site.key, folder?.id ?? "", browser.category, browser.query].joined(separator: "\u{1}")
     }
     private func videoGrid(landscape: Bool, shape: Double) -> some View {
-        LazyVGrid(columns: landscape ? BilibiliVideoTile.columns : Layout.coverColumns(shape), spacing: Layout.gridRowSpacing) {
+        LazyVGrid(columns: landscape ? BilibiliVideoTile.columns : Layout.coverColumns(shape, size: gridSize), spacing: Layout.gridRowSpacing) {
             ForEach(browser.videos) { video in
                 Group {
                     // An index source (a ranking or list site) names titles; other sources play them. Its
@@ -3159,6 +3194,13 @@ private struct SiteContentView: View {
     private var offersList: Bool { !showsBilibiliTiles && !site.isCloudFiles }
     private var showsList: Bool { listLayout && offersList }
     #endif
+    private var gridSize: CatalogPosterSize {
+        #if os(tvOS)
+        .medium
+        #else
+        offersList ? posterSize : .medium
+        #endif
+    }
     private func cover(_ video: Video, shape: Double) -> PosterCard {
         let key = coverKey, listed = browser.videos.count, covers = covers
         var card = PosterCard(video: video, shape: shape) { aspect in covers.add(aspect, id: video.id, listed: listed, key: key) }
@@ -3476,6 +3518,9 @@ struct CategoryFilterBar: View {
     #endif
     #if os(iOS)
     @AppStorage(CategoryFilterRows.key) private var expandsRows = false
+    /// The long filter whose choices are being searched (#11007, item 5), shown as a sheet: a menu
+    /// cannot hold a search box, so a searchable filter's chip opens this instead of its menu.
+    @State private var searching: CategoryFilter?
     #endif
 
     private func value(_ filter: CategoryFilter) -> String { choices[filter.key] ?? filter.initial }
@@ -3569,8 +3614,14 @@ struct CategoryFilterBar: View {
                 GlassGroup(spacing: 8) {
                     HStack(spacing: 8) {
                         ForEach(filters) { filter in
-                            Menu { picker(filter) } label: { FilterChipLabel(title: title(filter)) }
-                                .accessibilityIdentifier("site.filter.\(filter.key)")
+                            if filter.isSearchable {
+                                Button { searching = filter } label: { FilterChipLabel(title: title(filter)) }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("site.filter.\(filter.key)")
+                            } else {
+                                Menu { picker(filter) } label: { FilterChipLabel(title: title(filter)) }
+                                    .accessibilityIdentifier("site.filter.\(filter.key)")
+                            }
                         }
                         if let offeredLast {
                             Button { choose(offeredLast) } label: {
@@ -3591,6 +3642,9 @@ struct CategoryFilterBar: View {
             .tint(.primary)
             .accessibilityIdentifier("site.filters")
             .onChange(of: memoryKey, initial: true) { loadLast() }
+            .sheet(item: $searching) { filter in
+                CategoryFilterSearchSheet(filter: filter, selected: value(filter)) { pick(filter, $0) }
+            }
         }
         #endif
     }
@@ -3624,6 +3678,15 @@ struct CategoryFilterBar: View {
                             }
                         }.padding(.vertical, 4)
                     }
+                    if filter.isSearchable {
+                        // 400 chips sideways are no easier to search than 400 menu rows (#11007, item 5).
+                        Button { searching = filter } label: {
+                            Image(systemName: "magnifyingglass").frame(width: 38, height: 38)
+                                .glassSurface(.regular, in: Circle())
+                        }
+                        .accessibilityLabel(L10n.text("Search %@", filter.name))
+                        .accessibilityIdentifier("site.filter.\(filter.key).search")
+                    }
                 }
                 .accessibilityIdentifier("site.filter.\(filter.key)")
             }
@@ -3645,24 +3708,20 @@ struct CategoryFilterBar: View {
         .tint(.primary)
         .accessibilityIdentifier("site.filters")
         .onChange(of: memoryKey, initial: true) { loadLast() }
+        .sheet(item: $searching) { filter in
+            CategoryFilterSearchSheet(filter: filter, selected: value(filter)) { pick(filter, $0) }
+        }
     }
     #endif
 
     #if os(macOS)
-    /// The filter's choices as Discover's filter popovers lay them out; a long list (years) scrolls.
+    /// The filter's choices as Discover's filter popovers lay them out; a long list (years) scrolls, and
+    /// a searchable one (#11007, item 5) carries a search box over the grid.
     private func panel(_ filter: CategoryFilter) -> some View {
-        let grid = LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-            ForEach(filter.options, id: \.value) { option in
-                FilterChoiceButton(title: option.name, selected: value(filter) == option.value) {
-                    pick(filter, option.value)
-                    open = nil
-                }
-            }
-        }.padding(14)
-        return Group {
-            if filter.options.count > 30 { ScrollView { grid }.frame(height: 340) } else { grid }
+        CategoryFilterPanel(filter: filter, selected: value(filter)) { option in
+            pick(filter, option)
+            open = nil
         }
-        .frame(width: 360)
     }
     #else
     private func picker(_ filter: CategoryFilter) -> some View {
@@ -3672,6 +3731,90 @@ struct CategoryFilterBar: View {
     }
     #endif
 }
+
+#if os(iOS)
+/// A long filter's choices as a searchable list (#11007, item 5): typing narrows the 400 names to the
+/// ones containing the text, and tapping one picks it through the same `pick` the menus use. Apple TV
+/// keeps its focus menu instead: typing a name with the remote costs more than scrolling to it, and a
+/// sheet over a pushed page is what the TV pages avoid.
+private struct CategoryFilterSearchSheet: View {
+    let filter: CategoryFilter
+    let selected: String
+    let pick: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(filter.matchingOptions(query: query), id: \.value) { option in
+                    Button {
+                        pick(option.value)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(option.name).foregroundStyle(.primary)
+                            Spacer()
+                            if option.value == selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        }.contentShape(Rectangle())
+                    }
+                }
+                if filter.matchingOptions(query: query).isEmpty {
+                    Text(L10n.text("No Matching Options")).foregroundStyle(.secondary)
+                }
+            }
+            .searchable(text: $query, prompt: Text(L10n.text("Search %@", filter.name)))
+            .navigationTitle(filter.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.text("Cancel")) { dismiss() }
+                }
+            }
+        }
+        .accessibilityIdentifier("site.filter.\(filter.key).searchSheet")
+    }
+}
+#endif
+
+#if os(macOS)
+/// The Mac filter popover's contents: the choices in a grid, a long list scrolling, and past the
+/// searchable line (#11007, item 5) a search box over the grid narrowing it as the viewer types.
+private struct CategoryFilterPanel: View {
+    let filter: CategoryFilter
+    let selected: String
+    let pick: (String) -> Void
+    @State private var query = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if filter.isSearchable {
+                TextField(L10n.text("Search %@", filter.name), text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("site.filter.\(filter.key).search")
+            }
+            if filter.matchingOptions(query: query).isEmpty {
+                Text(L10n.text("No Matching Options")).foregroundStyle(.secondary)
+            } else if filter.options.count > CategoryFilter.searchableOptionCount {
+                ScrollView { grid }.frame(height: 340)
+            } else {
+                grid
+            }
+        }
+        .padding(14)
+        .frame(width: 360)
+    }
+
+    private var grid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+            ForEach(filter.matchingOptions(query: query), id: \.value) { option in
+                FilterChoiceButton(title: option.name, selected: selected == option.value) { pick(option.value) }
+            }
+        }
+    }
+}
+#endif
 
 /// Where a listed title opens: its details, for a drive source's folder the folder's listing, and for a plugin
 /// setting listed among titles (`Video.action`) that setting.

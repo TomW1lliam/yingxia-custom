@@ -275,6 +275,7 @@ struct CacheSettingsView: View {
                 MangaImages.clearCache()
                 // Not generated subtitle tracks (SpeechSubtitleCache): they take a long time to make again.
                 NovelSpeechCache.removeAll()
+                FingerprintSkipStore.shared.clear()
             }.value
             await SubtitleResourceCache.shared.clear()
             MusicSongCache.shared.clear()

@@ -55,7 +55,7 @@ class CustomIPadScope(unittest.TestCase):
 
     def test_search_and_navigation(self):
         search = self.read("App/DiscoveryView.swift")
-        self.assertIn('search.trending.singleColumn', search)
+        self.assertIn('search.hotBoards', search)
         self.assertIn("SearchHistoryTags(queries: history", search)
         tags = self.read("App/SearchHistoryTags.swift")
         self.assertIn("Button { search(query) }", tags)

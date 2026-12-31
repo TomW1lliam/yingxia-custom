@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TVCore
 
-/// Answers as iQiyi's suggestion service and 360kan's chart do, and records what was asked.
+/// Answers as iQiyi's suggestion service and the TMDB catalog Worker do, and records what was asked.
 private final class SuggestionProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var requests: [URLRequest] = []
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -10,10 +10,11 @@ private final class SuggestionProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         Self.requests.append(request)
         let host = request.url?.host() ?? ""
-        let status = host == "suggest.video.iqiyi.com" || host == "api.web.360kan.com" ? 200 : 404
+        let catalog = request.url?.path.hasSuffix("/catalog") == true
+        let status = host == "suggest.video.iqiyi.com" || catalog ? 200 : 404
         let body = host == "suggest.video.iqiyi.com"
             ? #"{"code":0,"data":[{"name":"西游记"},{"name":" 西游记续集 "},{"name":"西游记"},{"name":""},{"aid":1}]}"#
-            : #"{"errno":0,"data":[{"title":"开心锤锤"},{"title":"庆余年"}]}"#
+            : #"{"items":[{"id":1,"mediaType":"tv","name":"开心锤锤","originalName":"开心锤锤","overview":"","genreIDs":[]},{"id":2,"mediaType":"tv","name":"庆余年","originalName":"庆余年","overview":"","genreIDs":[]}],"page":1,"totalPages":1}"#
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: [:])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
@@ -45,11 +46,13 @@ private func session() -> URLSession {
 
     @Test func trendingReadsTheChartsTitles() async {
         SuggestionProtocol.requests = []
-        #expect(await SearchSuggestions.trending(session: session()) == ["开心锤锤", "庆余年"])
-        #expect(SuggestionProtocol.requests.first?.value(forHTTPHeaderField: "Referer") == "https://www.360kan.com/rank/general")
+        #expect(await SearchSuggestions.trending(session: session()) == ["开心锤锤", "庆余年"].map { ContentText.display($0) })
+        let query = SuggestionProtocol.requests.first.flatMap { URLComponents(url: $0.url!, resolvingAgainstBaseURL: false)?.queryItems }
+        #expect(query?.contains(URLQueryItem(name: "feed", value: "featured")) == true)
+        #expect(SuggestionProtocol.requests.allSatisfy { $0.url?.host() != "api.web.360kan.com" })
     }
 
-    /// The chart's lasting cartoons and old films give way to what came out in the last year (#3946).
+    /// The legacy parser's lasting cartoons and old films give way to what came out in the last year (#3946).
     @Test func trendingKeepsTheYearsTitles() throws {
         let chart = #"{"errno":0,"data":[{"title":"开心锤锤","pubdate":"2019-01-01"},{"title":"战狼2","pubdate":"2017-07-27"},"#
             + #"{"title":"新片","pubdate":"2026-07-29"},{"title":"新剧","pubdate":"2026-08-26"},{"title":"老动画 第十季","pubdate":"2024-08-03"},"#

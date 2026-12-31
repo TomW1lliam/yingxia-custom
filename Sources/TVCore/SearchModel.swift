@@ -109,7 +109,9 @@ import Observation
     /// Each source's position in `SourceStrategy` order, or the viewer's own; matches are listed in this order.
     private var rank: [String: Int] = [:] { didSet { revision &+= 1 } }
     /// Changes with `results`, `batches` and `rank`, so what is worked out from them is worked out once per change.
-    @ObservationIgnored private var revision = 0
+    /// Read by the search page to key its source-chip cache (`SearchSourceItemsCache`); not observed, as the page
+    /// already redraws from `results`/`batches` themselves.
+    @ObservationIgnored public private(set) var revision = 0
     /// The answers in source order and each source's videos, for `revision`. The search page reads them several
     /// times per redraw, once per source chip too, and it redraws each time a source starts or answers: sorting
     /// every answer each time kept the main thread busy for nearly half of a 200-source search, and scrolling
@@ -122,6 +124,13 @@ import Observation
         let videoCount: Int
     }
     private var excluded: @MainActor (Site) -> Bool = { _ in false }
+    public private(set) var scope: SubscriptionSearchScope?
+    public func limit(to scope: SubscriptionSearchScope?) {
+        guard scope != self.scope else { return }
+        stop()
+        self.scope = scope
+        revision &+= 1
+    }
     /// The viewer's source order; while it is on, it replaces `SourceStrategy`'s.
     public var order: SourceOrder?
     /// Told of each source's answer as it arrives, for a page that reads the answers once each instead of on every redraw
@@ -324,6 +333,7 @@ import Observation
         clearPages()
         store?.discard(owner: owner); storeRun = nil; subscriptionID = nil
         excluded = { _ in false }
+        scope = nil
     }
 
     /// The sites a search asks: all that eligibility allows, or — with the chosen-source restriction on
@@ -352,13 +362,23 @@ import Observation
         results.filter { !hidden($0.site) }
     }
 
-    public func search(_ query: String, config: Subscription, excluding hidden: @escaping @MainActor (Site) -> Bool = { _ in false }) {
+    public func search(_ query: String, config: Subscription, excluding outside: @escaping @MainActor (Site) -> Bool = { _ in false }) {
+        search(query, config: config, forceRefresh: false, excluding: outside)
+    }
+
+    public func search(_ query: String, config: Subscription, forceRefresh: Bool, excluding outside: @escaping @MainActor (Site) -> Bool = { _ in false }) {
         let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
         let identity = "\(config.origin)|\(config.importedAt.timeIntervalSince1970)"
-        if subscriptionID != identity { reset(); subscriptionID = identity }
+        if subscriptionID != identity {
+            let requestedScope = scope
+            reset(); subscriptionID = identity; scope = requestedScope
+        }
+        if forceRefresh { scope = nil }
+        let hidden: @MainActor (Site) -> Bool
+        if let scope { hidden = { !scope.contains($0) || outside($0) } } else { hidden = outside }
         excluded = hidden
-        if busy && keyword == value { return }
+        if !forceRefresh && busy && keyword == value { return }
         stop()
         // The same words again (after changing where to search) are still the search the chip was picked in.
         let picked = value == keyword ? selectedSource : nil
@@ -366,17 +386,17 @@ import Observation
         clearPages()
         let eligible = Self.eligible(config.sites, jarURL: config.spiderURL, excluding: hidden)
         let now = Date()
-        paused = eligible.filter { SourceHealth.shared.paused($0, origin: config.origin, now: now) }
+        paused = forceRefresh ? [] : eligible.filter { SourceHealth.shared.paused($0, origin: config.origin, now: now) }
         let held = Set(paused.map(\.id))
         var sites = eligible.filter { !held.contains($0.id) }
-        let preferred = Self.carriedChoice() ?? picked
+        let preferred = forceRefresh ? nil : Self.carriedChoice() ?? picked
         selectedSource = sites.contains { $0.id == preferred } ? preferred : nil; scrollID = nil
         // #3307: with the chosen-source restriction on, the chosen source is the whole search and the others are
         // never asked, so a long list of them answers in the time of one. A chosen source that isn't in this
         // subscription leaves every source in.
-        sites = Self.restricted(sites, to: selectedSource)
+        if !forceRefresh { sites = Self.restricted(sites, to: selectedSource) }
         // #4925: a limited search asks the first sources in the order it asks them; the others wait for the viewer.
-        if let limits {
+        if !forceRefresh, let limits {
             let queue = Self.askingOrder(arrange(sites, config: config, failing: failing(config)), ownOrder: order?.enabled == true)
             let split = limits.split(queue, keeping: keeping)
             sites = split.asked; leftOut = split.leftOut
@@ -387,7 +407,7 @@ import Observation
         rank = Dictionary(arrange(eligible, config: config, failing: failing(config)).enumerated().map { ($1.id, $0) }) { first, _ in first }
         total = sites.count
         // The same words within ten minutes (#4226): the answers come from disk, through the same memory window.
-        if let store, let hit = store.reusable(owner: owner, keyword: value, identity: identity),
+        if !forceRefresh, let store, let hit = store.reusable(owner: owner, keyword: value, identity: identity),
            hit.answers.count == total, Set(hit.answers.map(\.source)) == asking {
             let byID = Dictionary(sites.map { ($0.id, $0) }) { first, _ in first }
             storeRun = hit.run; store.resume(owner: owner, run: hit.run)
@@ -406,7 +426,7 @@ import Observation
             return
         }
         beginRun(value, identity: identity)
-        run(sites, config: config)
+        run(sites, config: config, forceRefresh: forceRefresh)
     }
 
     public func resume(config: Subscription, retryFailures: Bool = false) {
@@ -469,7 +489,7 @@ import Observation
             + sites.filter { place[$0.id] != nil }.sorted { place[$0.id]! < place[$1.id]! }
     }
 
-    private func run(_ sites: [Site], config: Subscription) {
+    private func run(_ sites: [Site], config: Subscription, forceRefresh: Bool = false) {
         let token = generation
         let keyword = keyword
         stopped = false; busy = !sites.isEmpty
@@ -491,7 +511,7 @@ import Observation
             guard self.generation == token else { return }
             self.waitingSources = ordered
             await GlobalSearch.search(sites: ordered, origin: config.origin, jarURL: config.spiderURL, query: keyword, http: self.http,
-                                      limits: self.limits, onStart: { site in
+                                      limits: forceRefresh ? nil : self.limits, onStart: { site in
                 await self.started(site, token: token)
             }) { result in
                 await self.receive(result, token: token)
