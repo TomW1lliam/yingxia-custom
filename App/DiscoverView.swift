@@ -72,7 +72,7 @@ import TVCore
 
     /// A kept list younger than this isn't asked for again when the page opens (the Worker builds its answers every
     /// 30 minutes; a list this young is what it would answer anyway).
-    static let freshFor: TimeInterval = 5 * 60
+    static let freshFor: TimeInterval = 30 * 60
     /// Back in the app after a while: lists this old are asked for again.
     static let foregroundFreshFor: TimeInterval = 30 * 60
     private let answers = AnswerCache.shared
@@ -219,7 +219,7 @@ import TVCore
     }
 
     /// Lists asked for at once.
-    private static let lanes = 8
+    private static let lanes = 3
 
     private func fetchLists(refresh: Bool, freshFor: TimeInterval, first: [TMDBCatalog.Feed]) async {
         if language != TMDBMatch.language {
@@ -1120,7 +1120,7 @@ struct DiscoverView: View {
     private func rankings(width: CGFloat) -> some View {
         #if os(tvOS)
         DiscoverTVRow {
-            ForEach([TMDBCatalog.Feed.topTelevision, .topMovies], id: \.self) { feed in
+            ForEach([TMDBCatalog.Feed.topTelevision, .topMovies].filter { !model.items($0).isEmpty }, id: \.self) { feed in
                 RouteLink { DiscoverListView(feed: feed, initial: model.page(feed)) } label: {
                     DiscoverTVRankingCard(title: feed.title, items: Array(model.items(feed).filter { $0.poster != nil }.prefix(18)))
                 }.panelCardButton(cornerRadius: 28).accessibilityIdentifier("discover.ranking.\(feed.rawValue)")
@@ -1129,7 +1129,7 @@ struct DiscoverView: View {
         #else
         DiscoverRail {
             LazyHStack(spacing: 13) {
-                ForEach([TMDBCatalog.Feed.topTelevision, .topMovies], id: \.self) { feed in
+                ForEach([TMDBCatalog.Feed.topTelevision, .topMovies].filter { !model.items($0).isEmpty }, id: \.self) { feed in
                     RouteLink { DiscoverListView(feed: feed, initial: model.page(feed)) } label: {
                         DiscoverRankingCard(feed: feed, items: Array(model.items(feed).prefix(15)), width: min(width - 33, 520))
                     }.tmdbCardButton()
@@ -1433,12 +1433,8 @@ extension DiscoverHeroBackground {
         let kept = AnswerCache.shared.kept(TMDBMatch.Details.self, for: key)
         var details = kept.flatMap { $0.age() < 86400 && $0.age() >= 0 ? $0.value : nil }
         if details == nil {
-            if let fetched = try? await TMDBMatch.details(item.mediaType, id: item.id, season: nil) {
-                details = fetched
-                AnswerCache.shared.store(fetched, for: key, keep: 3 * 86400)
-            } else {
-                details = kept?.value
-            }
+            // Only the visible/adjacent hero needs rich details. Other heroes warm their catalog images only.
+            details = paints ? (try? await TMDBMatch.details(item.mediaType, id: item.id, season: nil)) ?? kept?.value : kept?.value
         }
         #if os(tvOS)
         let candidates = [details?.backdrop, item.backdrop, item.poster]

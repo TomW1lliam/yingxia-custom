@@ -291,18 +291,23 @@ public enum TMDBMatch {
         /// Today's requests are used up (the Worker's 429 "daily-limit"): when they start over. Asking again before then
         /// doesn't help.
         public let resetsAt: Date?
+        /// A short server cooldown is not the daily quota. Keep that distinction for the UI.
+        public let retryAt: Date?
         public var errorDescription: String? { message }
 
-        public init(code: String, message: String, resetsAt: Date? = nil) {
+        public init(code: String, message: String, resetsAt: Date? = nil, retryAt: Date? = nil) {
             self.code = code; self.message = message; self.resetsAt = resetsAt
+            self.retryAt = retryAt ?? resetsAt
         }
 
         /// A refused request, from its status and body.
-        static func http(_ status: Int, body: Data, now: Date = Date()) -> Failure {
+        static func http(_ status: Int, body: Data, now: Date = Date(), retryAfter: String? = nil) -> Failure {
             struct Limit: Decodable { let error: String; let retryAfter: Double }
             let limit = status == 429 ? try? JSONDecoder().decode(Limit.self, from: body) : nil
-            let resetsAt = limit.flatMap { $0.error == "daily-limit" ? now.addingTimeInterval($0.retryAfter) : nil }
-            return Failure(code: "http", message: "HTTP \(status)", resetsAt: resetsAt)
+            let resetsAt = limit.flatMap { $0.error == "daily-limit" ? now.addingTimeInterval(max(0, $0.retryAfter)) : nil }
+            let delay = status == 429 ? max(60, Double(retryAfter ?? "") ?? limit?.retryAfter ?? 60) : nil
+            return Failure(code: "http", message: "HTTP \(status)", resetsAt: resetsAt,
+                           retryAt: resetsAt ?? delay.map { now.addingTimeInterval($0) })
         }
         /// The status of an `http` failure ("HTTP 503"), so a busy server can be told from a missing title.
         public var status: Int? { code == "http" ? Int(message.dropFirst("HTTP ".count)) : nil }
@@ -317,7 +322,14 @@ public enum TMDBMatch {
         ServerPass.sign(&urlRequest)
         let (bytes, response) = try await session.httpBytes(for: urlRequest)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw Failure(code: "http", message: "HTTP \(status)") }
+        guard status == 200 else {
+            var body = Data()
+            for try await byte in bytes {
+                body.append(byte)
+                if body.count >= 8192 { break }
+            }
+            throw Failure.http(status, body: body, retryAfter: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After"))
+        }
         progress(.starting)
         for try await line in bytes.lines {
             guard let event = try? JSONDecoder().decode(Event.self, from: Data(line.utf8)) else { continue }
@@ -383,7 +395,26 @@ public enum TMDBMatch {
         var parts = URLComponents(url: base.appending(path: "details"), resolvingAgainstBaseURL: false)!
         parts.queryItems = [URLQueryItem(name: "type", value: type.rawValue), URLQueryItem(name: "id", value: String(id)),
                             URLQueryItem(name: "language", value: language), URLQueryItem(name: "v", value: "5")] + (season.map { [URLQueryItem(name: "season", value: String($0))] } ?? [])
-        return try await get(Details.self, parts.url!, session: session)
+        // Catalog hero and title pages share the same disk entry; seasons and languages remain separate.
+        // Custom sessions (including tests) must always reach their own transport.
+        guard session === URLSession.shared else { return try await get(Details.self, parts.url!, session: session) }
+        let suffix = season.map { ".season.\($0)" } ?? ""
+        let key = AnswerCache.discoverKey("details.\(type.rawValue):\(id)\(suffix)", language: language)
+        let cache = AnswerCache.shared
+        let kept = cache.kept(Details.self, for: key)
+        let lifetime: TimeInterval = type == .tv ? 6 * 3600 : 86400
+        if let kept, kept.age() >= 0, kept.age() < lifetime { return kept.value }
+        let ticket = MediaCache.shared.ticket()
+        do {
+            let value = try await get(Details.self, parts.url!, session: session)
+            cache.store(value, for: key, keep: 3 * 86400, ticket: ticket)
+            return value
+        } catch {
+            // Do not erase valid artwork/episode metadata on a refused or temporarily unavailable request.
+            if !Task.isCancelled, let kept,
+               (error as? Failure)?.status == 429 || TransientRetry.isTransient(error) { return kept.value }
+            throw error
+        }
     }
 
     /// TMDB's movies and series for a name, best first.
@@ -412,9 +443,19 @@ public enum TMDBMatch {
     }
 
     private static func get<T: Decodable>(_ type: T.Type, _ url: URL, session: URLSession) async throws -> T {
-        let (data, response) = try await session.data(for: ServerPass.signed(URLRequest(url: url)))
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw Failure.http(status, body: data) }
+        try await read(type, request: URLRequest(url: url), session: session)
+    }
+
+    /// The catalog and title reads use the same Worker budget. Coalesce identical reads and honor a refusal before
+    /// dispatching any more. The match stream is a different endpoint with its own limit.
+    static func read<T: Decodable>(_ type: T.Type, request: URLRequest, session: URLSession) async throws -> T {
+        let data: Data
+        if session === URLSession.shared {
+            data = try await TMDBReadGate.shared.data(for: request, session: session)
+        } else {
+            data = try await TMDBReadGate.fetch(request, session: session)
+        }
+        try Task.checkCancellation()
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -743,4 +784,45 @@ public actor TMDBMatchStore {
 
     /// How many answers are kept, for tests.
     func count() -> Int { (try? database?.read { try $0.scalar("SELECT count(*) FROM tmdb_matches") ?? 0 }) ?? 0 }
+}
+
+/// One cooldown for the Worker's shared read budget, not one retry loop for every SwiftUI card.
+private actor TMDBReadGate {
+    static let shared = TMDBReadGate()
+    private var running: [URL: Task<Data, Error>] = [:]
+    private var blocked: [String: TMDBMatch.Failure] = [:]
+
+    func data(for request: URLRequest, session: URLSession) async throws -> Data {
+        try Task.checkCancellation()
+        guard let url = request.url else { throw URLError(.badURL) }
+        let host = url.host() ?? ""
+        if let failure = blocked[host], let retryAt = failure.retryAt {
+            if retryAt > Date() { throw failure }
+            blocked[host] = nil
+        }
+        if let task = running[url] { return try await task.value }
+        let task: Task<Data, Error> = Task {
+            defer { running[url] = nil }
+            do {
+                return try await Self.fetch(request, session: session)
+            } catch let failure as TMDBMatch.Failure {
+                if let until = failure.retryAt, (blocked[host]?.retryAt ?? .distantPast) < until {
+                    blocked[host] = failure
+                }
+                throw failure
+            }
+        }
+        running[url] = task
+        return try await task.value
+    }
+
+    nonisolated static func fetch(_ request: URLRequest, session: URLSession) async throws -> Data {
+        let (data, response) = try await session.data(for: ServerPass.signed(request))
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        guard status == 200 else {
+            throw TMDBMatch.Failure.http(status, body: data, retryAfter: http?.value(forHTTPHeaderField: "Retry-After"))
+        }
+        return data
+    }
 }

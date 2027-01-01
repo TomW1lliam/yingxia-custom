@@ -1150,6 +1150,9 @@ private struct DiscoverLoadFailure: View {
             return String(format: L10n.text("Too many title details were requested from your network today. They load again after %@."),
                           resetsAt.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: L10n.locale)))
         }
+        if (error as? TMDBMatch.Failure)?.status == 429 {
+            return L10n.text("Too many requests. Wait a moment and try again.")
+        }
         if (error as? URLError)?.code == .notConnectedToInternet {
             return L10n.text("No internet connection. Check your network and try again.")
         }
@@ -1189,7 +1192,13 @@ private struct DiscoverLoadAttempt<Key: Hashable>: Hashable {
             guard !Task.isCancelled else { return }
             details = value; failure = nil
             await paintCover(value, item)
-        } catch { if !Task.isCancelled { failure = error } }
+        } catch {
+            if !Task.isCancelled {
+                failure = error
+                // The catalog already supplied a cover. A denied details request must not leave a black hero.
+                if paint == nil { await paintCover(nil, item) }
+            }
+        }
     }
 
     /// An iPad's and the Mac's cover area is wide: it takes the landscape backdrop, as Discover's hero does, where the poster showed only
@@ -1202,18 +1211,18 @@ private struct DiscoverLoadAttempt<Key: Hashable>: Hashable {
     /// The cover area is this shape now: a cover chosen for the other one is replaced.
     func fit(wide: Bool) async {
         self.wide = wide
-        guard let details, let painted, painted.wide != wide else { return }
+        guard let painted, painted.wide != wide else { return }
         await paintCover(details, painted.item)
     }
 
-    private func paintCover(_ value: TMDBMatch.Details, _ item: TMDBCatalog.Item) async {
+    private func paintCover(_ value: TMDBMatch.Details?, _ item: TMDBCatalog.Item) async {
         let wide = wide
         painted = (item, wide)
-        let posters = [value.heroPoster, item.poster, value.poster]
+        let posters = [value?.heroPoster, item.poster, value?.poster]
         // A cover that fails to load must not leave the page black: try each in order, as Discover's hero does
         // (#4564), skipping repeats so a failed URL isn't fetched twice.
         var seen = Set<URL>()
-        for url in (wide ? [value.backdrop, item.backdrop] + posters : posters + [value.backdrop]).compactMap({ $0 }) where seen.insert(url).inserted {
+        for url in (wide ? [value?.backdrop, item.backdrop] + posters : posters + [value?.backdrop]).compactMap({ $0 }) where seen.insert(url).inserted {
             let cover = await DiscoverPainter.shared.paint(url)
             // Turned meanwhile: the other shape's cover is on its way.
             guard !Task.isCancelled, self.wide == wide else { return }

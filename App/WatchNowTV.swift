@@ -651,7 +651,7 @@ struct WatchNowTVCategoryRail: View {
     /// Artwork for each title, two at a time, the shown one first: on Apple TV and the Mac the TMDB backdrop, else its own
     /// poster; on iPhone the TMDB cover, else its own. TMDB's details come from the title's page, else from a lookup of
     /// the hero's own (`heroDetails`). `wide`: the hero is wider than tall, as an iPad's is; it takes the backdrop too.
-    func load(_ entries: [PlaybackHistoryEntry], wide: Bool = true) async {
+    func load(_ entries: [PlaybackHistoryEntry], wide: Bool = true, enrich: Bool = true) async {
         if selected == nil || !entries.contains(where: { $0.id == selected }) { selected = entries.first?.id }
         // Turned wide or upright: each title's other picture replaces the one shown, which stays until then.
         let missing = entries.filter { paints[$0.id] == nil || shapes[$0.id] != wide }
@@ -659,7 +659,7 @@ struct WatchNowTVCategoryRail: View {
             var remaining = missing.makeIterator()
             func enqueue(_ entry: PlaybackHistoryEntry) {
                 group.addTask {
-                    let details = await Self.heroDetails(entry.context)
+                    let details = if enrich { await Self.heroDetails(entry.context) } else { await Self.knownDetails(entry.context, cacheOnly: true) }
                     #if os(tvOS)
                     let paint: DiscoverPaint? = if let backdrop = details?.backdrop {
                         await DiscoverPainter.shared.paint(backdrop)
@@ -753,14 +753,20 @@ struct WatchNowTVCategoryRail: View {
     /// The work the viewer chose, or a kept match from the title page, then the hero's own match (#8995).
     /// Display only, so matched details remain usable however old they are (#5456); a history card may reuse
     /// the hero's backdrop but must not trigger a new matching request itself.
-    nonisolated static func knownDetails(_ context: PlaybackHistoryContext) async -> TMDBMatch.Details? {
+    nonisolated static func knownDetails(_ context: PlaybackHistoryContext, cacheOnly: Bool = false) async -> TMDBMatch.Details? {
         guard TMDBMatch.enabled else { return nil }
         let key = TMDBMatchStore.key(source: context.sourceKey, video: context.videoID)
         let known = await TMDBMatchStore.shared.watchNowMatch(
             for: key, allowsHeroFallback: !TMDBMatch.skipsSource(key: context.sourceKey, api: ""))
         switch known.choice {
         case .some(.none): return nil
-        case .some(.work(let type, let id, let season)): return try? await TMDBMatch.details(type, id: id, season: season)
+        case .some(.work(let type, let id, let season)):
+            if cacheOnly {
+                let suffix = season.map { ".season.\($0)" } ?? ""
+                let key = AnswerCache.discoverKey("details.\(type.rawValue):\(id)\(suffix)")
+                return AnswerCache.shared.kept(TMDBMatch.Details.self, for: key)?.value
+            }
+            return try? await TMDBMatch.details(type, id: id, season: season)
         case nil: return known.details
         }
     }

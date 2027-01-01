@@ -83,13 +83,13 @@ struct UnifiedWatchPage: View {
         .barsColorScheme(tintPaint.map { $0.isDark ? .dark : .light })
         .toolbarBackground(.hidden, for: .navigationBar)
         .modifier(UnifiedWatchScrollEdge())
-        .task(id: "\(featured?.id ?? "")|\(showsHomeHeroPoster || usesPosterTint)") {
+        .task(id: "\(featured?.id ?? "")|\(showsHomeHeroPoster)|\(usesPosterTint)") {
             guard showsHomeHeroPoster || usesPosterTint, let featured else {
                 hero = WatchNowHeroState()
                 return
             }
-            if hero.selected != featured.id { hero = WatchNowHeroState() }
-            await hero.load([featured], wide: true)
+            hero = WatchNowHeroState()
+            await hero.load([featured], wide: true, enrich: showsHomeHeroPoster)
         }
         .accessibilityIdentifier("watch.unified")
     }
@@ -232,14 +232,14 @@ struct HomeView: View {
                     .frame(height: 440).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
-        .task(id: "\(tabletFeatured?.id ?? "")|\(showsHomeHeroPoster || usesPosterTint)") {
+        .task(id: "\(tabletFeatured?.id ?? "")|\(showsHomeHeroPoster)|\(usesPosterTint)") {
             guard tablet, !embeddedInWatch, showsHomeHeroPoster || usesPosterTint, let entry = tabletFeatured else {
                 tabletHero = WatchNowHeroState()
                 return
             }
             // Retain only the current title locally; the shared painter owns a bounded reusable cache.
-            if tabletHero.selected != entry.id { tabletHero = WatchNowHeroState() }
-            await tabletHero.load([entry], wide: true)
+            tabletHero = WatchNowHeroState()
+            await tabletHero.load([entry], wide: true, enrich: showsHomeHeroPoster)
         }
         #endif
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -38,6 +38,17 @@ import Testing
         #expect(script.calls == 1)
     }
 
+    @Test func workerShortCooldownIsNotRetried() async {
+        let now = Date(timeIntervalSince1970: 1_797_934_830)
+        let refused = TMDBMatch.Failure.http(429, body: Data(), now: now, retryAfter: "120")
+        #expect(refused.resetsAt == nil)
+        #expect(refused.retryAt == now.addingTimeInterval(120))
+        let script = Script([.failure(refused), .success(1)])
+        await #expect(throws: TMDBMatch.Failure.self) { try await run(script) }
+        #expect(script.calls == 1)
+        #expect(script.waits.isEmpty)
+    }
+
     @Test func itGivesUpAfterTwoRetries() async {
         let script = Script([.failure(URLError(.timedOut))])
         await #expect(throws: URLError.self) { try await run(script) }

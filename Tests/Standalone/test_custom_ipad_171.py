@@ -135,6 +135,31 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("before.filter { old in !updated.contains", view)
         self.assertIn("[3, 6, 12, 24]", view)
 
+    def test_metadata_and_chart_regressions(self):
+        view = self.read("App/DiscoveryView.swift")
+        self.assertIn('Text(L10n.text("Recent Searches")).font(.title3.weight(.bold))', view)
+        self.assertIn('Text(L10n.text("Film and TV Charts")).font(.title3.weight(.bold))', view)
+        self.assertIn("SearchHotBoard.combined(from: boards)", view)
+        self.assertIn("if let board = visibleHotBoards.first", view)
+        self.assertIn("seen.insert(key); ids.insert(item.id); items.append(item)", view)
+        self.assertIn("search.hotBoards.attempts.v1", view)
+        self.assertIn("SearchHotBoard.load(kind, reload: force)", view)
+        tmdb = self.read("Sources/TVCore/TMDBMatch.swift")
+        self.assertIn("private actor TMDBReadGate", tmdb)
+        self.assertIn("if retryAt > Date() { throw failure }", tmdb)
+        self.assertIn("if let task = running[url]", tmdb)
+        self.assertIn("retryAt: resetsAt ?? delay.map", tmdb)
+        self.assertIn("AnswerCache.discoverKey", tmdb)
+        self.assertIn("TMDBMatch.read(Page.self", self.read("Sources/TVCore/TMDBCatalog.swift"))
+        self.assertIn("failure.status == 429 || failure.retryAt != nil", self.read("Sources/TVCore/TransientRetry.swift"))
+        detail = self.read("App/DiscoverDetailView.swift")
+        self.assertIn("await paintCover(nil, item)", detail)
+        self.assertIn("value?.backdrop, item.backdrop", detail)
+        self.assertIn("lookup.phase == .failed ? lookup.failureMessage", self.read("App/TMDBViews.swift"))
+        self.assertIn("private static let lanes = 3", self.read("App/DiscoverView.swift"))
+        self.assertIn("enrich: showsHomeHeroPoster", self.read("App/HomeView.swift"))
+        self.assertIn("cacheOnly: true", self.read("App/WatchNowTV.swift"))
+
     def test_share_list_and_runtime_package(self):
         shares = self.read("App/CloudShareResultsView.swift")
         self.assertNotIn("更新时间未知", shares)
@@ -259,6 +284,8 @@ precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mk
         paths = [
             "App/HomeView.swift", "App/PlaybackHistoryView.swift", "App/SitesView.swift",
             "App/Store.swift", "App/TMDBViews.swift", "App/WatchNowPhone.swift",
+            "App/DiscoveryView.swift", "App/DiscoverView.swift", "App/DiscoverDetailView.swift", "App/WatchNowTV.swift",
+            "Sources/TVCore/TMDBCatalog.swift", "Sources/TVCore/TransientRetry.swift", "Tests/TVCoreTests/TransientRetryTests.swift",
             "Sources/TVCore/DiscoverSearchLimits.swift", "Sources/TVCore/PlaybackHistory.swift",
             "Sources/TVCore/SearchModel.swift", "Sources/TVCore/SecretStore.swift",
             "Sources/TVCore/SourceCookies.swift", "Sources/TVCore/SourceTitleMatch.swift",

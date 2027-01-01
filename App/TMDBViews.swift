@@ -226,6 +226,15 @@ struct CatalogRatings: View {
         case idle, looking, matched, ambiguous, notFound, failed, off
     }
     private(set) var phase: Phase = .idle
+    private(set) var failure: TMDBMatch.Failure?
+    var failureMessage: String {
+        if let until = failure?.resetsAt, until > Date() {
+            return String(format: L10n.text("Too many title details were requested from your network today. They load again after %@."),
+                          until.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: L10n.locale)))
+        }
+        if failure?.status == 429 || failure?.code == "busy" { return L10n.text("Too many requests. Wait a moment and try again.") }
+        return L10n.text("%@ could not be reached. Try again later.", "TMDB")
+    }
     /// The latest step worth showing: "thinking" between steps keeps the one before.
     private(set) var step: TMDBMatch.Step = .starting
     private(set) var details: TMDBMatch.Details? { didSet { refreshDouban() } }
@@ -270,9 +279,12 @@ struct CatalogRatings: View {
 
     /// What this device knows for the video: the viewer's pick, else a recent answer. False when the Worker must be asked.
     func prepare(key: String) async -> Bool {
-        guard self.key != key else { return phase != .idle }
-        self.key = key
+        if self.key != key {
+            self.key = key
+            chosen = false; answer = nil; details = nil; failure = nil; phase = .idle
+        } else if phase != .idle && phase != .failed { return true }
         if let choice = await TMDBMatchStore.shared.choice(for: key) {
+            guard self.key == key else { return true }
             chosen = true
             switch choice {
             case .none: phase = .notFound
@@ -281,12 +293,13 @@ struct CatalogRatings: View {
             return true
         }
         if let answer = await TMDBMatchStore.shared.answer(for: key) {
+            guard self.key == key else { return true }
             show(answer)
             // Details saved before "you may like" was added lack it; a movie fetches its details again just for that.
             if let match = answer.match, match.mediaType == .tv || answer.details?.recommendations == nil { refreshDetails(match, key: key) }
             return true
         }
-        return false
+        return self.key != key
     }
 
     /// A series gets new episodes, and so does the source: a kept answer shows at once, and the series' details are
@@ -309,20 +322,23 @@ struct CatalogRatings: View {
     func run(key: String, request: TMDBMatch.Request) async {
         self.request = request
         guard !(await prepare(key: key)), phase == .idle || phase == .failed else { return }
-        phase = .looking; step = .starting
+        phase = .looking; step = .starting; failure = nil
         do {
             let answer = try await TMDBMatch.lookup(request) { step in
                 Task { @MainActor [weak self] in
-                    guard let self, step != .thinking || self.step == .starting else { return }
+                    guard let self, self.key == key, self.phase == .looking, step != .thinking || self.step == .starting else { return }
                     withAnimation(.smooth(duration: 0.25)) { self.step = step }
                 }
             }
             await TMDBMatchStore.shared.save(answer, for: key)
+            guard self.key == key, !Task.isCancelled else { return }
             withAnimation(.smooth(duration: 0.35)) { show(answer) }
         } catch {
+            guard self.key == key else { return }
             guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { phase = .idle; return }
             // Not a failure of the page: it just shows the source's own details.
             Diagnostics.shared.record(.warning, "tmdb", "lookup failed: \(error.localizedDescription)")
+            failure = error as? TMDBMatch.Failure
             withAnimation { phase = .failed }
         }
     }
@@ -359,19 +375,23 @@ struct CatalogRatings: View {
     }
 
     private func load(_ type: TMDBMatch.MediaType, id: Int, season: Int?) async {
-        phase = .looking; step = .loading
+        let requestedKey = key
+        phase = .looking; step = .loading; failure = nil
         do {
             // A dropped connection or a busy server is tried again by itself before the page gives up on TMDB.
             let value = try await TransientRetry.retrying { try await TMDBMatch.details(type, id: id, season: season) }
+            guard key == requestedKey, !Task.isCancelled else { return }
             withAnimation(.smooth(duration: 0.35)) { details = value; phase = .matched }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard key == requestedKey, !Task.isCancelled else { return }
             Diagnostics.shared.record(.warning, "tmdb", "details failed: \(error.localizedDescription)")
+            failure = error as? TMDBMatch.Failure
             phase = .failed
         }
     }
 
     private func show(_ answer: TMDBMatch.Answer) {
+        failure = nil
         self.answer = answer
         details = answer.details
         phase = switch answer.status {
@@ -501,12 +521,13 @@ struct TMDBLookupStatus: View {
         case .notFound, .failed:
             if !title.isEmpty {
                 HStack(spacing: 12) {
-                    Text(L10n.text("This title isn't matched to TMDB yet."))
+                    Text(lookup.phase == .failed ? lookup.failureMessage : L10n.text("This title isn't matched to TMDB yet."))
                         .font(.subheadline).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     Button(L10n.text("Match This Title…")) { choosing = true }
                         .accessibilityIdentifier("detail.tmdb.match")
+                        .disabled(lookup.failure?.resetsAt.map { $0 > Date() } == true)
                     TMDBBadge()
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
@@ -907,6 +928,7 @@ struct TMDBPicker: View {
     /// The Douban title a pasted subject resolved to, while its TMDB results are on the page.
     @State private var doubanTitle: String?
     @State private var linkFailed = false
+    @State private var requestFailed = false
     @State private var resolving = false
 
     private enum BareID: String, CaseIterable, Identifiable {
@@ -962,6 +984,11 @@ struct TMDBPicker: View {
                 } footer: {
                     Text(L10n.text("Paste a TMDB or Douban link, or an ID. A Douban title is looked up on TMDB for you to confirm."))
                 }
+                if requestFailed {
+                    Section {
+                        Text(L10n.text("%@ could not be reached. Try again later.", "TMDB")).foregroundStyle(.secondary)
+                    }
+                }
                 if !lookup.candidates.isEmpty && results.isEmpty {
                     Section(L10n.text("Suggestions")) {
                         ForEach(lookup.candidates) { candidate in
@@ -1009,7 +1036,8 @@ struct TMDBPicker: View {
         searching = true
         defer { searching = false }
         clearLinkResult(); results = []
-        results = (try? await TMDBMatch.search(text)) ?? []
+        do { results = try await TMDBMatch.search(text) }
+        catch { if !Task.isCancelled { requestFailed = true } }
     }
 
     /// A pasted link or ID (#10882). A TMDB link (or a bare TMDB ID, as the picker above says) names the
@@ -1020,7 +1048,7 @@ struct TMDBPicker: View {
     /// a row is tapped.
     private func clearLinkResult() {
         if doubanTitle != nil { results = [] }
-        found = nil; foundSeason = nil; doubanTitle = nil; linkFailed = false
+        found = nil; foundSeason = nil; doubanTitle = nil; linkFailed = false; requestFailed = false
     }
 
     private func resolveLink() async {
@@ -1030,16 +1058,27 @@ struct TMDBPicker: View {
         defer { resolving = false }
         clearLinkResult(); results = []
         if let reference = TMDBMatch.reference(text) {
-            found = try? await TMDBMatch.details(reference.mediaType, id: reference.id, season: reference.season)
-            foundSeason = reference.season
-            linkFailed = found == nil
+            do {
+                found = try await TMDBMatch.details(reference.mediaType, id: reference.id, season: reference.season)
+                foundSeason = reference.season
+            } catch {
+                if !Task.isCancelled {
+                    linkFailed = (error as? TMDBMatch.Failure)?.status == 404
+                    requestFailed = !linkFailed
+                }
+            }
             return
         }
         let doubanID = DoubanRating.subjectID(text)
         if let doubanID, text.contains("douban") || bareID == .douban {
             guard let subject = try? await DoubanRating.subject(doubanID) else { linkFailed = true; return }
-            let matches = (try? await TMDBMatch.search(subject.title)) ?? []
-            results = matches.filter { $0.mediaType == subject.mediaType }
+            do {
+                let matches = try await TMDBMatch.search(subject.title)
+                results = matches.filter { $0.mediaType == subject.mediaType }
+            } catch {
+                if !Task.isCancelled { requestFailed = true }
+                return
+            }
             doubanTitle = subject.title
             foundSeason = subject.season
             linkFailed = results.isEmpty
@@ -1047,8 +1086,13 @@ struct TMDBPicker: View {
         }
         if let id = Int(text), id > 0, bareID != .douban {
             let type: TMDBMatch.MediaType = bareID == .tv ? .tv : .movie
-            found = try? await TMDBMatch.details(type, id: id, season: nil)
-            linkFailed = found == nil
+            do { found = try await TMDBMatch.details(type, id: id, season: nil) }
+            catch {
+                if !Task.isCancelled {
+                    linkFailed = (error as? TMDBMatch.Failure)?.status == 404
+                    requestFailed = !linkFailed
+                }
+            }
             return
         }
         linkFailed = true

@@ -336,9 +336,15 @@ struct GlobalSearchView: View {
     #if !os(tvOS)
     @StoredSetting("search.hotBoards.interval", store: Profiles.shared.currentDefaults) private var hotRefreshHours = 3
     @StoredSetting("search.hotBoards.cache.v1", store: Profiles.shared.currentDefaults) private var hotBoardData = Data()
+    @StoredSetting("search.hotBoards.attempts.v1", store: Profiles.shared.currentDefaults) private var hotAttemptData = Data()
     @State private var hotLoading = false
     private var hotBoards: [SearchHotBoard] {
         (try? JSONDecoder().decode([SearchHotBoard].self, from: hotBoardData)) ?? []
+    }
+    private var visibleHotBoards: [SearchHotBoard] {
+        let boards = hotBoards
+        guard !boards.contains(where: { $0.kind == .featured }), let fallback = SearchHotBoard.combined(from: boards) else { return boards }
+        return [fallback] + boards
     }
     #endif
     #if os(tvOS)
@@ -1667,7 +1673,7 @@ struct GlobalSearchView: View {
     private var hotBoardSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                Text(L10n.text("Film and TV Charts")).font(.title2.weight(.bold))
+                Text(L10n.text("Film and TV Charts")).font(.title3.weight(.bold))
                 Spacer(minLength: 0)
                 Menu {
                     Picker(L10n.text("Chart Refresh Interval"), selection: $hotRefreshHours) {
@@ -1689,7 +1695,7 @@ struct GlobalSearchView: View {
                 .buttonStyle(.plain).disabled(hotLoading)
                 .accessibilityLabel(L10n.text("Refresh"))
             }
-            if hotBoards.isEmpty {
+            if visibleHotBoards.isEmpty {
                 if hotLoading {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 110)
                 } else {
@@ -1700,7 +1706,7 @@ struct GlobalSearchView: View {
                 let columns = searchPageWidth >= 1000 ? 4 : searchPageWidth >= 570 ? 2 : 1
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12, alignment: .top), count: columns), alignment: .leading, spacing: 12) {
                     ForEach(SearchHotBoard.Kind.allCases, id: \.self) { kind in
-                        if let board = hotBoards.first(where: { $0.kind == kind }) {
+                        if let board = visibleHotBoards.first(where: { $0.kind == kind }) {
                             hotBoardCard(board)
                         }
                     }
@@ -1762,14 +1768,18 @@ struct GlobalSearchView: View {
         let before = hotBoards
         let now = Date()
         let lifetime = Double(hotBoardInterval) * 3600
+        var attempts = (try? JSONDecoder().decode([String: Date].self, from: hotAttemptData)) ?? [:]
         let due = SearchHotBoard.Kind.allCases.filter { kind in
-            force || !before.contains { $0.kind == kind && now.timeIntervalSince($0.updatedAt) < lifetime }
+            if let last = attempts[kind.rawValue], last <= now, now.timeIntervalSince(last) < (force ? 60 : 1800) { return false }
+            return force || !before.contains { $0.kind == kind && now.timeIntervalSince($0.updatedAt) < lifetime }
         }
         guard !due.isEmpty else { return }
+        for kind in due { attempts[kind.rawValue] = now }
+        if let data = try? JSONEncoder().encode(attempts) { hotAttemptData = data }
         hotLoading = true
         defer { hotLoading = false }
         let updated = await withTaskGroup(of: SearchHotBoard?.self, returning: [SearchHotBoard].self) { group in
-            for kind in due { group.addTask { await SearchHotBoard.load(kind, reload: true) } }
+            for kind in due { group.addTask { await SearchHotBoard.load(kind, reload: force) } }
             var boards: [SearchHotBoard] = []
             for await board in group { if let board { boards.append(board) } }
             return boards
@@ -2115,6 +2125,35 @@ private struct SearchHotBoard: Codable, Sendable, Identifiable {
     let origin: String
     let updatedAt: Date
     var id: Kind { kind }
+
+    /// A transparent local fallback when both upstream overall charts fail. Interleave current category ranks,
+    /// keeping each score and its source unchanged. It is not an official cross-platform popularity ranking.
+    static func combined(from boards: [SearchHotBoard]) -> SearchHotBoard? {
+        let categories = [Kind.television, .movies, .variety].compactMap { kind in boards.first { $0.kind == kind } }
+        guard !categories.isEmpty else { return nil }
+        var items: [Item] = []
+        var seen = Set<String>()
+        var ids = Set<String>()
+        for rank in 0..<10 {
+            for board in categories where rank < board.items.count {
+                let item = board.items[rank]
+                let key = item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if items.count < 10, !key.isEmpty, !seen.contains(key), !ids.contains(item.id) {
+                    seen.insert(key); ids.insert(item.id); items.append(item)
+                }
+            }
+        }
+        guard !items.isEmpty else { return nil }
+        let origin = switch L10n.resolvedLanguage() {
+        case "zh-Hans": "分类综合"
+        case "zh-Hant": "分類綜合"
+        case "ja": "カテゴリ総合"
+        case "ko": "분류 종합"
+        default: "Category mix"
+        }
+        return SearchHotBoard(kind: .featured, items: items, origin: origin,
+                              updatedAt: categories.map(\.updatedAt).min() ?? .distantPast)
+    }
 
     private static func valid(_ score: Double?, votes: Int? = nil) -> Double? {
         guard let score, score.isFinite, score > 0, score <= 10, votes != 0 else { return nil }
