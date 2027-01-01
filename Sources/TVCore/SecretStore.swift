@@ -332,6 +332,22 @@ final class SecretVault: @unchecked Sendable {
         try lock.withLock { try loaded() }
     }
 
+    /// Decode a list without losing damaged credentials: only return an empty list after a
+    /// protected backup succeeds. The original remains in place until an explicit save.
+    func decodePreservingDamage<Item: Decodable>(_ type: Item.Type) throws -> [Item] {
+        try lock.withLock {
+            guard let data = try loaded() else { return [] }
+            do { return try JSONDecoder().decode([Item].self, from: data) }
+            catch {
+                // Never log credential bytes. A backup failure must propagate, preventing overwrites.
+                let name = account + ".damaged"
+                if try store.data(name) != data { try store.set(data, name) }
+                Diagnostics.shared.record(.warning, "secrets", "\(account) damaged; protected copy preserved")
+                return []
+            }
+        }
+    }
+
     /// Saves the document (nil or empty removes it). Throws without saving when the old one couldn't be read first:
     /// a save built on an empty stand-in would wipe what is really there.
     func write(_ data: Data?) throws {

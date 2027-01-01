@@ -22,11 +22,11 @@ public enum SourceVariables {
     static let vault = SecretVault(store: SecretStores.app, account: "source-variables", legacyFile: nil)
 
     public static func load() throws -> [SourceVariable] {
-        guard let data = try vault.read() else { return [] }
-        return (try? JSONDecoder().decode([SourceVariable].self, from: data)) ?? []
+        try vault.decodePreservingDamage(SourceVariable.self)
     }
 
     public static func save(_ variables: [SourceVariable]) throws {
+        _ = try load() // Refuse to overwrite a damaged list unless its protected copy was saved.
         try vault.write(variables.isEmpty ? nil : try JSONEncoder().encode(variables))
         NotificationCenter.default.post(name: changed, object: nil)
     }

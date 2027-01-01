@@ -1,5 +1,5 @@
 name: Build unsigned iPad custom app
-run-name: ${{ ((github.event_name == 'push' && contains(github.event.head_commit.message, '[ios-preflight]')) || (github.event_name == 'workflow_dispatch' && inputs.semantic_only)) && 'iOS semantic preflight only — 1.8.71 (110)' || 'Build iPad custom 1.8.71 (110) optimized public-source IPA' }}
+run-name: ${{ ((github.event_name == 'push' && contains(github.event.head_commit.message, '[ios-preflight]')) || (github.event_name == 'workflow_dispatch' && inputs.semantic_only)) && 'iOS semantic preflight only — 1.8.72 (111)' || 'Build iPad custom 1.8.72 (111) optimized public-source IPA' }}
 
 on:
   push:

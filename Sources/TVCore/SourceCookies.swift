@@ -50,11 +50,11 @@ public enum SourceCookies {
     public static let payloadKey = "@cookies"
 
     public static func load() throws -> [SourceCookie] {
-        guard let data = try vault.read() else { return [] }
-        return (try? JSONDecoder().decode([SourceCookie].self, from: data)) ?? []
+        try vault.decodePreservingDamage(SourceCookie.self)
     }
 
     public static func save(_ cookies: [SourceCookie]) throws {
+        _ = try load() // Refuse to overwrite a damaged list unless its protected copy was saved.
         try vault.write(cookies.isEmpty ? nil : try JSONEncoder().encode(cookies))
         NotificationCenter.default.post(name: changed, object: nil)
     }

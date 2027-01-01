@@ -5534,3 +5534,12 @@
 "CatPaw runtime files are missing." = "猫源运行组件缺失。";
 "CatPaw runtime could not load. Check the app signature." = "猫源运行组件无法加载，请检查应用签名。";
 "CatPaw runtime entry point is missing." = "猫源运行组件缺少启动入口。";
+"Match by Link or ID" = "用链接或 ID 关联";
+"TMDB or Douban link or ID" = "TMDB 或豆瓣链接或 ID";
+"A bare ID is" = "纯数字 ID 是";
+"Paste a TMDB or Douban link, or an ID. A Douban title is looked up on TMDB for you to confirm." = "粘贴 TMDB 或豆瓣链接，或输入 ID。豆瓣条目会在 TMDB 上查找，由你确认。";
+"Could not find that title. Check the link or ID." = "找不到该条目，请检查链接或 ID。";
+"This title isn't matched to TMDB yet." = "尚未匹配到 TMDB。";
+"TMDB — %@ on Douban" = "TMDB —— 豆瓣「%@」";
+
+"Could not save subtitle sources." = "无法保存字幕源，请检查存储状态。";

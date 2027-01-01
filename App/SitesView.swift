@@ -3511,6 +3511,7 @@ struct CategoryFilterBar: View {
     let choices: [String: String]
     /// Where the last picked set is remembered (#10339); nil remembers nothing.
     var memoryKey: String? = nil
+    var plainWatchStyle = false
     let choose: ([String: String]) -> Void
     @State private var lastUsed: [String: String]?
     #if os(macOS)
@@ -3607,7 +3608,36 @@ struct CategoryFilterBar: View {
         .accessibilityIdentifier("site.filters")
         .onChange(of: memoryKey, initial: true) { loadLast() }
         #else
-        if expandsRows {
+        if plainWatchStyle {
+            ScrollView(.horizontal) {
+                HStack(spacing: 12) {
+                    ForEach(filters) { filter in
+                        if filter.isSearchable {
+                            Button { searching = filter } label: { plainFilterLabel(filter) }.buttonStyle(.plain)
+                                .accessibilityIdentifier("site.filter.\(filter.key)")
+                        } else {
+                            Menu { picker(filter) } label: { plainFilterLabel(filter) }
+                                .buttonStyle(.plain).menuIndicator(.hidden)
+                                .accessibilityIdentifier("site.filter.\(filter.key)")
+                        }
+                    }
+                    if let offeredLast {
+                        Button { choose(offeredLast) } label: {
+                            Label(L10n.text("Last Filters"), systemImage: "clock.arrow.circlepath").frame(minHeight: 44)
+                        }.buttonStyle(.plain)
+                    }
+                    if anyChanged {
+                        Button(action: reset) { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                            .buttonStyle(.plain).accessibilityLabel(L10n.text("Reset Filters"))
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .onChange(of: memoryKey, initial: true) { loadLast() }
+            .sheet(item: $searching) { filter in
+                CategoryFilterSearchSheet(filter: filter, selected: value(filter)) { pick(filter, $0) }
+            }
+        } else if expandsRows {
             expandedRows
         } else {
             ScrollView(.horizontal) {
@@ -3650,6 +3680,17 @@ struct CategoryFilterBar: View {
     }
 
     #if os(iOS)
+    private func plainFilterLabel(_ filter: CategoryFilter) -> some View {
+        HStack(spacing: 5) {
+            Text(title(filter)).lineLimit(1)
+            Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+        }
+        .font(.subheadline.weight(changed(filter) ? .semibold : .regular))
+        .foregroundStyle(changed(filter) ? Brand.accent : Color.primary)
+        .padding(.horizontal, 8).frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
     /// The expanded form (#2113): one row per filter group — its name, then its choices as chips in a strip
     /// that scrolls sideways, the chosen one filled — as other TVBox clients draw multi-level filters, so
     /// every choice is in sight without opening a menu per group. A tap picks through the same `pick` the
@@ -4702,8 +4743,11 @@ struct VideoDetailView: View {
             // left last, not where it was when the page opened: back on the page after Search Other Sources or another
             // tab, the episodes played since then count (#4691). Back on the page, though, it resumes only with Play
             // Automatically on; with it off the cover waits for Play (#8137).
-            let continues = watchLayout && watchChannel == nil && store.resumingHistoryID == nil
+            let continues = (watchLayout || showsPadPage) && watchChannel == nil && store.resumingHistoryID == nil
             if allowsAutomaticPlayback, continues, let resume, PageAutoPlay.resumes(returning: resumed, autoPlays: autoPlays) {
+                // The initial history resume starts with the full-screen loading cover on iPad.
+                // The same player then becomes inline on exit; later visits obey the normal auto-play preference.
+                if showsPadPage, !resumed { fullScreen = true }
                 resumed = true
                 store.resume(store.playbackHistory.entries.first { $0.id == resume.id } ?? resume)
             }
@@ -4720,13 +4764,13 @@ struct VideoDetailView: View {
             // several waits on its cover for the viewer to choose the line and episode (#260), unless Play Series
             // Automatically is on too (#6535): then it starts at the episode stopped at, or the first.
             // With Play Automatically off it waits on its cover too, for Play (#885).
-            if continues, resume == nil, watchChannel == nil, store.resumingHistoryID == nil, startsByItself {
+            if watchLayout, continues, resume == nil, watchChannel == nil, store.resumingHistoryID == nil, startsByItself {
                 playWatchCover()
             }
             #endif
             // iPad, the Mac and Apple TV start the episode as Play would (`autoPlayOpensPlayer`),
             // once per visit to the page (#1168, #6671); a series too, with Play Series Automatically (#6535).
-            if autoPlayOpensPlayer, startsByItself, !autoPlayed, store.resumingHistoryID == nil, store.playing == nil, let detail,
+            if autoPlayOpensPlayer, resume == nil, startsByItself, !autoPlayed, store.resumingHistoryID == nil, store.playing == nil, let detail,
                let first = PageAutoPlay.episode(history: watchHistory, line: activeEpisodes, all: detail.episodes) {
                 autoPlayed = true
                 startRequest { await play(first) }
@@ -5278,7 +5322,7 @@ struct VideoDetailView: View {
     }
     /// The lookup's progress or its question, then TMDB's cast, facts and notice, under the page's own content.
     @ViewBuilder private var tmdbStatus: some View {
-        TMDBLookupStatus(lookup: tmdb)
+        TMDBLookupStatus(lookup: tmdb, title: currentVideo().name)
         // Typing a Douban link with the Siri Remote isn't worth a button on every Apple TV page; a match made on the
         // iPhone, iPad or Mac is per device, and a source's own Douban ID works everywhere.
         #if !os(tvOS)
@@ -5749,7 +5793,6 @@ struct VideoDetailView: View {
                         Text(L10n.text("Episodes")).font(.headline)
                         Text("\(items.count)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                         if items.count > 1 {
-                            episodeOrderButton
                             if offersEpisodeCovers(items) { episodeCoverButton }
                             if offersEpisodeFileNames(items) { episodeFileNameButton }
                         }
@@ -5761,6 +5804,9 @@ struct VideoDetailView: View {
                         if flags.count == 1, !activeFlag.isEmpty {
                             Text(SourceLabel(activeFlag).text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
+                        #if !os(tvOS)
+                        if items.count > 1 { episodeOrderButton }
+                        #endif
                     }
                     flagPicker
                     episodeList(items)
@@ -6382,6 +6428,7 @@ struct VideoDetailView: View {
         }
         // Leaving the page ends its playback, as on the iPhone.
         .onDisappear {
+            if let resume, store.resumingHistoryID == resume.id { store.cancelResume() }
             if watchChannel != nil { store.playing = nil }
             store.watchPageScopes.subtract(watchScopes)
             store.watchPageScopes.subtract(store.switchedSourceScopes.filter { watchScopes.contains($0.value) }.map(\.key))
@@ -6390,6 +6437,10 @@ struct VideoDetailView: View {
         .onChange(of: watchChannel == nil) { _, ended in
             playerStarted = false
             if ended { playerSession = nil; fullScreen = false } else { fullScreenOnStart = startsFullScreen && !fullScreen }
+        }
+        .onChange(of: store.resumingHistoryID) { old, new in
+            // On a failed/cancelled resolution there is no player to leave: return to the detail and its error banner.
+            if let resume, old == resume.id, new == nil, watchChannel == nil { fullScreen = false }
         }
         .onChange(of: playerStarted) { _, started in
             guard started, fullScreenOnStart else { return }
@@ -6433,7 +6484,9 @@ struct VideoDetailView: View {
     private func stopPadPlayer() {
         requestTask?.cancel()
         store.cancelEpisodeSelection()
+        if let resume, store.resumingHistoryID == resume.id { store.cancelResume() }
         if watchChannel != nil { store.playing = nil }
+        fullScreen = false
     }
 
     #if DEBUG
@@ -6535,7 +6588,7 @@ struct VideoDetailView: View {
                         .chromeButton()
                         .accessibilityLabel(L10n.text("Back"))
                         .padding(8)
-                } else if watchChannel != nil || loadingEpisode != nil {
+                } else if watchChannel != nil || loadingEpisode != nil || fullScreen {
                     Button { stopPadPlayer() } label: { Image(systemName: "xmark").font(.headline).frame(width: 22, height: 22) }
                         .chromeButton()
                         .accessibilityLabel(L10n.text("Stop"))

@@ -1,4 +1,4 @@
-"""Portable structural guards for the 1.8.71 iPad custom changes.
+"""Portable structural guards for the 1.8.71–1.8.72 iPad custom changes.
 The actual Swift/SDK compile and device IPA verification stay in the workflow.
 """
 import pathlib
@@ -17,7 +17,7 @@ class CustomIPad171(unittest.TestCase):
         home = self.read("App/HomeView.swift")
         self.assertIn("HomeHeroPosterPreference.key", home)
         self.assertIn("HeroTintPreference.key", home)
-        self.assertIn("if tablet, usesPosterTint, let paint = tabletPaint", home)
+        self.assertIn("if tablet, !embeddedInWatch, usesPosterTint, let paint = tabletPaint", home)
         self.assertIn("if tablet, showsHomeHeroPoster, let entry", home)
         self.assertIn("remaining: Array(entries.dropFirst())", home)
         self.assertIn("remaining.prefix(4)", home)
@@ -25,6 +25,48 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("home.tablet.fusedHistory", home)
         self.assertIn(".frame(width: 26, height: 3)", home)
         self.assertIn("home.continueWatching.clearHistory", home)
+
+    def test_172_watch_canvas_and_quiet_refresh(self):
+        home = self.read("App/HomeView.swift")
+        unified = home.split("struct UnifiedWatchPage: View", 1)[1].split("struct HomeView: View", 1)[0]
+        self.assertIn("DiscoverBackdrop(paint: tintPaint", unified)
+        self.assertIn("sharedTabletPaint: paint", unified)
+        self.assertIn("Backdrop()", unified)
+        self.assertNotIn(".background(.regularMaterial)", unified)
+        search = self.read("App/DiscoveryView.swift")
+        self.assertIn("if !groupedWatch, model.busy, let site", search)
+        self.assertEqual(search.count("if !groupedWatch"), 3)
+        self.assertIn("plainWatchStyle: groupedWatch", search)
+
+    def test_172_resume_and_episode_sort(self):
+        detail = self.read("App/SitesView.swift")
+        self.assertIn("if showsPadPage, !resumed { fullScreen = true }", detail)
+        self.assertIn("old == resume.id, new == nil, watchChannel == nil", detail)
+        self.assertIn("if items.count > 1 { episodeOrderButton }", detail)
+        self.assertIn("watchLayout || showsPadPage", detail)
+        root = self.read("App/RootView.swift")
+        self.assertIn("NavigationPath([route])", root)
+        self.assertIn("pendingWatchResume = route", root)
+        history = self.read("App/PlaybackHistoryView.swift")
+        self.assertIn("WatchPage.playsOnPad, details, let openWatchResume", history)
+
+    def test_172_picker_drag_and_search_toolbar(self):
+        picker = self.read("App/DownloadsView.swift")
+        self.assertIn("PickerCheckmarkPan", picker)
+        self.assertIn("touched.formIntersection(unlocked)", picker)
+        self.assertIn("touched.subtract(drag.visited)", picker)
+        self.assertIn("selection.formUnion(touched)", picker)
+        self.assertIn("selection.subtract(touched)", picker)
+        search = self.read("App/DiscoveryView.swift")
+        actions = search.split("private func searchActions", 1)[1].split("private static var steadyActionsLast", 1)[0]
+        self.assertLess(actions.index("searchSteadyActions(config)"), actions.index("refreshAll(config)"))
+        self.assertIn("Button { editingSearchSources = true } label: { compactScopeLabel }", search)
+        self.assertIn('searchRoundIcon("trash")', search)
+        self.assertIn('searchRoundIcon("clock")', search)
+        self.assertIn('searchRoundIcon("arrow.clockwise")', search)
+        self.assertIn("SearchHeaderBar", search)
+        self.assertIn("scrollEdgeEffectHidden(true, for: .top)", search)
+        self.assertNotIn("Button { remove(query) }", self.read("App/SearchHistoryTags.swift"))
 
     def test_watch_header_and_scope(self):
         search = self.read("App/DiscoveryView.swift")
@@ -49,7 +91,8 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("paused = forceRefresh ? []", model)
         self.assertIn("if !forceRefresh, let store", model)
         self.assertIn("if !forceRefresh, let limits", model)
-        self.assertIn("limits: forceRefresh ? nil", model)
+        self.assertIn("limits: forceRefresh ? .global", model)
+        self.assertIn("retryFailures ? nil : .global", model)
         self.assertIn("#if !os(iOS)\n                if model.busy {\n                    SearchActivityList", view)
         self.assertIn("#if !os(iOS)\n        if !model.failures.isEmpty", view)
 
@@ -154,14 +197,62 @@ precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mk
             subprocess.run([str(output)], cwd=ROOT, check=True)
         subprocess.run(["swiftc", "-frontend", "-parse", "-swift-version", "6", "App/DownloadsView.swift", "App/MediaBadgeViews.swift", "App/TMDBViews.swift", *sources], cwd=ROOT, check=True)
 
+    def test_stability_search_and_history_contracts(self):
+        limits = self.read("Sources/TVCore/DiscoverSearchLimits.swift")
+        model = self.read("Sources/TVCore/SearchModel.swift")
+        self.assertIn("SearchLimits(sources: Int.max, perSource: .seconds(60))", limits)
+        self.assertIn("site.preferredRuntime == .jar && !javaReady ? nil : perSource", limits)
+        self.assertIn("limits: forceRefresh ? .global : (self.limits ?? (retryFailures ? nil : .global))", model)
+        store = self.read("App/Store.swift")
+        self.assertIn("func switchHistorySource", store)
+        self.assertIn("resumingHistoryID == entry.id, playing == original", store)
+        self.assertIn('AgentToolKit.withTimeout(30, "Changing source")', store)
+        self.assertIn('SourceSwitch.episode(named: entry.context.episodeName', store)
+        self.assertIn('tabletHistorySourceMenu(entry)', self.read("App/HomeView.swift"))
+        history = self.read("Sources/TVCore/PlaybackHistory.swift")
+        self.assertIn("decodeIfPresent(Int.self, forKey: .episodeTotal)", history)
+
+    def test_stability_metadata_and_config_protection(self):
+        picker = self.read("App/TMDBViews.swift")
+        self.assertIn("case .notFound, .failed:", picker)
+        self.assertIn("func clearLinkResult()", picker)
+        self.assertIn("await lookup.choose(found.mediaType, id: found.id, season: foundSeason)", picker)
+        source = self.read("Sources/TVCore/SecretStore.swift")
+        self.assertIn('account + ".damaged"', source)
+        self.assertIn("try store.set(data, name)", source)
+        for path in ("SourceVariables.swift", "SourceCookies.swift"):
+            source = self.read("Sources/TVCore/" + path)
+            self.assertIn("try vault.decodePreservingDamage(", source)
+            self.assertIn("_ = try load()", source)
+        subtitles = self.read("Sources/TVCore/SubtitleSources.swift")
+        self.assertIn("try manager.moveItem(at: file, to: copy)", subtitles)
+        self.assertIn("guard canSave else { return }", subtitles)
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    def test_stability_changed_swift_parses(self):
+        paths = [
+            "App/HomeView.swift", "App/PlaybackHistoryView.swift", "App/SitesView.swift",
+            "App/Store.swift", "App/TMDBViews.swift", "App/WatchNowPhone.swift",
+            "Sources/TVCore/DiscoverSearchLimits.swift", "Sources/TVCore/PlaybackHistory.swift",
+            "Sources/TVCore/SearchModel.swift", "Sources/TVCore/SecretStore.swift",
+            "Sources/TVCore/SourceCookies.swift", "Sources/TVCore/SourceTitleMatch.swift",
+            "Sources/TVCore/SourceVariables.swift", "Sources/TVCore/SubtitleSources.swift",
+            "Sources/TVCore/TMDBMatch.swift", "Tests/TVCoreTests/DiscoverSearchLimitsTests.swift",
+            "Tests/TVCoreTests/PlaybackHistoryTests.swift", "Tests/TVCoreTests/SourceSwitchTests.swift",
+            "Tests/TVCoreTests/SourceVariablesTests.swift", "Tests/TVCoreTests/SubtitleSourceLibraryTests.swift",
+            "Tests/TVCoreTests/TMDBMatchTests.swift",
+        ]
+        for path in paths:
+            subprocess.run(["swiftc", "-frontend", "-parse", "-swift-version", "6", path], cwd=ROOT, check=True)
+
     def test_version_and_preflight(self):
         project = self.read("project.yml")
         flow = self.read(".github/workflows/custom-ipad.yml")
-        self.assertIn("MARKETING_VERSION: '1.8.71'", project)
-        self.assertIn("CURRENT_PROJECT_VERSION: '110'", project)
+        self.assertIn("MARKETING_VERSION: '1.8.72'", project)
+        self.assertIn("CURRENT_PROJECT_VERSION: '111'", project)
         self.assertIn("test_custom_ipad_171.py", flow)
         self.assertIn("needs: preflight", flow)
-        self.assertIn("1.8.71 (110)", flow)
+        self.assertIn("1.8.72 (111)", flow)
         self.assertIn("review/ipad-1.8.70", flow)
 
 if __name__ == "__main__":

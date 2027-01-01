@@ -217,6 +217,27 @@ public enum SourceSwitch {
         return index < other.count ? other[index] : nil
     }
 
+    /// Matches a saved history episode name (such as S02E03 or 第12集) against another source's episode list (#11428).
+    /// Never guesses a different numbered episode or season. An unnumbered multi-episode list requires an exact name.
+    public static func episode(named episodeName: String, in episodes: [Episode]) -> Episode? {
+        guard let first = episodes.first else { return nil }
+        if let number = TMDBMatch.episodeNumber(episodeName) {
+            let numbered = episodes.compactMap { episode in TMDBMatch.episodeNumber(episode.name).map { (episode, $0) } }
+            if let wanted = seasonEpisode(episodeName) {
+                let tagged = numbered.compactMap { pair in seasonEpisode(pair.0.name).map { (pair.0, $0) } }
+                if !tagged.isEmpty {
+                    return tagged.first { $0.1.season == wanted.season && $0.1.episode == wanted.episode }?.0
+                }
+            }
+            // Explicit S02+ cannot be safely mapped to an untagged source.
+            if let wanted = seasonEpisode(episodeName), wanted.season > 1 { return nil }
+            return numbered.first { $0.1 == number }?.0
+        }
+        let name = episodeName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, let exact = episodes.first(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == name }) { return exact }
+        return episodes.count == 1 ? first : nil
+    }
+
     /// The season and episode a name states as S02E03, when it states both.
     private static func seasonEpisode(_ name: String) -> (season: Int, episode: Int)? {
         guard let match = name.firstMatch(of: seasonEpisodeMark),

@@ -62,7 +62,7 @@ class GroupedNavigationTests(unittest.TestCase):
         self.assertIn('kind(.home, title: WatchNavigationLabels.onDemand)', home)
         self.assertIn('kind(.live, title: L10n.text("Live TV"))', home)
         self.assertIn('LiveView(embeddedInWatch: true)', home)
-        self.assertIn('HomeView(embeddedInWatch: true)', home)
+        self.assertIn('HomeView(embeddedInWatch: true, sharedTabletPaint: paint)', home)
         self.assertIn('!(embeddedInWatch && $0 == .liveTV)', home)
         self.assertIn('inlineLiveControls', live)
         self.assertIn('watchRecommendationHeader', search)

@@ -168,6 +168,16 @@ private actor Answers {
     #expect(all.first?.id == fast.id)
 }
 
+/// Global Search's own limit bounds one source's time without leaving any source out, and a cold Java runtime
+/// keeps its allowance, as Discover's does.
+@Test func globalSearchBoundsOneSourceWithoutLeavingAnyOut() {
+    let sites = (1...40).map { site("g\($0)") }
+    let split = SearchLimits.global.split(sites)
+    #expect(split.asked.count == sites.count)
+    #expect(split.leftOut.isEmpty)
+    #expect(SearchLimits.global.deadline(for: sites[0]) == .seconds(60))
+}
+
 private func subscription(_ keys: [String], at address: String = "https://limits.invalid/config") throws -> Subscription {
     let sites = keys.map { #"{"key":"\#($0)","type":1,"api":"https://limits.invalid/\#($0)"}"# }.joined(separator: ",")
     return try Subscription.parse(Data(#"{"sites":[\#(sites)]}"#.utf8), origin: URL(string: address)!)

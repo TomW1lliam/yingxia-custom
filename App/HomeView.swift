@@ -17,10 +17,40 @@ struct WatchNowFollowingLink: View {
 #endif
 
 #if os(iOS)
+private struct TabletHistoryResumeLink<Label: View>: View {
+    @Environment(Store.self) private var store
+    let entry: PlaybackHistoryEntry
+    @ViewBuilder let label: () -> Label
+    var body: some View {
+        if WatchPage.playsOnPad, let client = store.historyClient(entry), !store.resumesInMusicPlayer(entry, client: client) {
+            RouteLink { VideoDetailView(video: entry.listVideo, client: client, resume: entry) } label: { label() }
+        } else {
+            Button { store.resume(entry) } label: { label() }
+        }
+    }
+}
+private struct UnifiedWatchScrollEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else { content }
+    }
+}
 /// One primary Watch tab; these buttons select the original content pages without creating a nested tab bar.
 struct UnifiedWatchPage: View {
     @Environment(Store.self) private var store
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.colorScheme) private var scheme
+    @StoredSetting(HomeHeroPosterPreference.key) private var showsHomeHeroPoster = HomeHeroPosterPreference.standard
+    @StoredSetting(HeroTintPreference.key) private var usesPosterTint = HeroTintPreference.standard
+    @State private var hero = WatchNowHeroState()
+    private var featured: PlaybackHistoryEntry? {
+        guard UIDevice.current.userInterfaceIdiom == .pad, store.watchPage == .home,
+              store.watchNowLayout.shows(HomeSection.continueWatching.rawValue) else { return nil }
+        return store.continueWatching.first
+    }
+    private var paint: DiscoverPaint? { featured.flatMap { hero.paints[$0.id] } }
+    private var tintPaint: DiscoverPaint? { usesPosterTint ? paint : nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,13 +60,36 @@ struct UnifiedWatchPage: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, sizeClass == .compact ? 16 : 24)
-            .background(.regularMaterial)
-            Divider()
             Group {
                 if store.watchPage == .live { LiveView(embeddedInWatch: true) }
-                else { HomeView(embeddedInWatch: true) }
+                else { HomeView(embeddedInWatch: true, sharedTabletPaint: paint) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .background {
+            if let tintPaint {
+                GeometryReader { proxy in
+                    DiscoverBackdrop(paint: tintPaint, width: proxy.size.width,
+                                     heroHeight: min(340, max(220, proxy.size.width * 0.25)),
+                                     scrollY: 0, trailer: nil, playsTrailer: false)
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            } else {
+                Backdrop()
+            }
+        }
+        .environment(\.colorScheme, tintPaint.map { $0.isDark ? .dark : .light } ?? scheme)
+        .barsColorScheme(tintPaint.map { $0.isDark ? .dark : .light })
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .modifier(UnifiedWatchScrollEdge())
+        .task(id: "\(featured?.id ?? "")|\(showsHomeHeroPoster || usesPosterTint)") {
+            guard showsHomeHeroPoster || usesPosterTint, let featured else {
+                hero = WatchNowHeroState()
+                return
+            }
+            if hero.selected != featured.id { hero = WatchNowHeroState() }
+            await hero.load([featured], wide: true)
         }
         .accessibilityIdentifier("watch.unified")
     }
@@ -66,6 +119,9 @@ struct UnifiedWatchPage: View {
 
 struct HomeView: View {
     var embeddedInWatch = false
+    #if os(iOS)
+    var sharedTabletPaint: DiscoverPaint? = nil
+    #endif
     @Environment(Store.self) private var store
     private var openSection = SectionOpener()
     #if os(iOS)
@@ -73,13 +129,14 @@ struct HomeView: View {
     @StoredSetting(HomeHeroPosterPreference.key) private var showsHomeHeroPoster = HomeHeroPosterPreference.standard
     @StoredSetting(HeroTintPreference.key) private var usesPosterTint = HeroTintPreference.standard
     @State private var tabletHero = WatchNowHeroState()
+    @State private var tabletChangingSource: PlaybackHistoryEntry?
     private var tablet: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var tabletFeatured: PlaybackHistoryEntry? {
         guard tablet, showsContinueWatching else { return nil }
         return store.continueWatching.first
     }
     private var tabletPaint: DiscoverPaint? {
-        tabletFeatured.flatMap { tabletHero.paints[$0.id] }
+        embeddedInWatch ? sharedTabletPaint : tabletFeatured.flatMap { tabletHero.paints[$0.id] }
     }
     #endif
     #if os(tvOS)
@@ -169,14 +226,14 @@ struct HomeView: View {
         }
         #if os(iOS)
         .background(alignment: .top) {
-            if tablet, usesPosterTint, let paint = tabletPaint {
+            if tablet, !embeddedInWatch, usesPosterTint, let paint = tabletPaint {
                 LinearGradient(colors: [paint.color.opacity(0.28), paint.color.opacity(0.08), .clear],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 440).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
         .task(id: "\(tabletFeatured?.id ?? "")|\(showsHomeHeroPoster || usesPosterTint)") {
-            guard tablet, showsHomeHeroPoster || usesPosterTint, let entry = tabletFeatured else {
+            guard tablet, !embeddedInWatch, showsHomeHeroPoster || usesPosterTint, let entry = tabletFeatured else {
                 tabletHero = WatchNowHeroState()
                 return
             }
@@ -185,7 +242,14 @@ struct HomeView: View {
             await tabletHero.load([entry], wide: true)
         }
         #endif
-        .screenBackdrop()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            #if os(iOS)
+            if !embeddedInWatch || !tablet { Backdrop() }
+            #else
+            Backdrop()
+            #endif
+        }
         .festivalCelebration()
         .historyDetailsDestination()
         .task {
@@ -530,7 +594,7 @@ struct HomeView: View {
     }
 
     private func tabletFeaturedCard(_ entry: PlaybackHistoryEntry, paint: DiscoverPaint, width: CGFloat, height: CGFloat) -> some View {
-        Button { store.resume(entry) } label: {
+        TabletHistoryResumeLink(entry: entry) {
             ZStack(alignment: .bottomLeading) {
                 Color.black
                 Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
@@ -550,10 +614,26 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("home.tablet.featuredResume")
+        .contextMenu { tabletHistorySourceMenu(entry) }
+        .sheet(item: $tabletChangingSource) { selected in
+            DetailSourcesSheet(name: selected.context.videoName, year: selected.context.year, site: selected.context.sourceKey) { match in
+                tabletChangingSource = nil
+                store.switchHistorySource(selected, to: match)
+            } searchAll: {
+                tabletChangingSource = nil
+                store.searchVideos(selected.context.videoName)
+            }
+        }
+    }
+
+    @ViewBuilder private func tabletHistorySourceMenu(_ entry: PlaybackHistoryEntry) -> some View {
+        if store.subscription != nil, !entry.context.videoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Button(L10n.text("Change Source"), menuIcon: "arrow.left.arrow.right") { tabletChangingSource = entry }
+        }
     }
 
     private func tabletRecentCard(_ entry: PlaybackHistoryEntry, width: CGFloat, height: CGFloat) -> some View {
-        Button { store.resume(entry) } label: {
+        TabletHistoryResumeLink(entry: entry) {
             ZStack(alignment: .bottomLeading) {
                 Color.primary.opacity(0.08)
                 PosterImage(url: entry.context.poster, headers: entry.context.posterHeaders ?? [:], shape: HistoryMetrics.landscapeShape)
@@ -569,6 +649,7 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("home.tablet.recentResume")
+        .contextMenu { tabletHistorySourceMenu(entry) }
     }
     #endif
 

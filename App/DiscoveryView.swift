@@ -561,7 +561,7 @@ struct GlobalSearchView: View {
             .onChange(of: [model.keyword, String(bySource), String(exactTitles), String(showsOthers)]) { _, _ in endPaging = .automatic })
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { searchPageWidth = $0 }
             // A hard edge: the summary, the activity and the source chips are a tall bar, and results showed through it.
-            .topBar(hardEdge: true) {
+            .modifier(SearchHeaderBar {
                 VStack(spacing: 0) {
                     #if os(iOS)
                     compactSearchField
@@ -570,7 +570,7 @@ struct GlobalSearchView: View {
                         searchHeader(config)
                     }
                 }
-            }
+            })
             .screenBackdrop()
             .screenTitle(L10n.text("Search"))
             #if os(iOS)
@@ -747,27 +747,33 @@ struct GlobalSearchView: View {
             }
             .padding(.horizontal, 14).frame(minHeight: 44)
             .glassOrFill(.regular, Color.primary.opacity(0.06), in: Capsule())
-            Menu {
-                if model.scope != nil {
+            if model.scope != nil {
+                Menu {
                     Button(L10n.text("Search Every Source")) { model.limit(to: nil); resubmitAfterScopeChange() }
-                }
-                Button(L10n.text("Sources to Search")) { editingSearchSources = true }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(model.scope?.title ?? L10n.text(store.searchSources.isLimited ? "Limited" : "All Sources"))
-                        .lineLimit(1).font(.subheadline.weight(.medium)).frame(maxWidth: 130)
-                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-                }
-                .padding(.horizontal, 12).frame(minHeight: 44)
-                .glassOrFill(.regular.interactive(), Color.primary.opacity(0.06), in: Capsule())
+                    Button(L10n.text("Sources to Search")) { editingSearchSources = true }
+                } label: { compactScopeLabel }
+                .buttonStyle(.plain).menuIndicator(.hidden)
+                .accessibilityLabel(L10n.text("Sources to Search"))
+            } else {
+                Button { editingSearchSources = true } label: { compactScopeLabel }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.text("Sources to Search"))
+                    .accessibilityIdentifier("search.scope.compact")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L10n.text("Sources to Search"))
-            .accessibilityIdentifier("search.scope.compact")
         }
         .frame(maxWidth: Layout.maxWidth - Layout.gutter * 2)
         .padding(.horizontal, Layout.gutter).frame(maxWidth: .infinity)
         .padding(.vertical, 6)
+    }
+
+    private var compactScopeLabel: some View {
+        HStack(spacing: 4) {
+            Text(model.scope?.title ?? L10n.text(store.searchSources.isLimited ? "Limited" : "All Sources"))
+                .lineLimit(1).font(.subheadline.weight(.medium)).frame(maxWidth: 130)
+            Image(systemName: model.scope == nil ? "chevron.right" : "chevron.down").font(.caption2.weight(.semibold))
+        }
+        .padding(.horizontal, 12).frame(minHeight: 44)
+        .glassOrFill(.regular.interactive(), Color.primary.opacity(0.06), in: Capsule())
     }
     #endif
 
@@ -1191,6 +1197,14 @@ struct GlobalSearchView: View {
     /// doesn't slide them sideways under the pointer (#5735). iPhone and Apple TV keep the steady ones first.
     private func searchActions(_ config: Subscription, trailing: Bool) -> some View {
         HStack(spacing: 8) {
+            #if os(iOS)
+            searchMomentaryActions(config)
+            searchSteadyActions(config)
+            Button { refreshAll(config) } label: { searchRoundIcon("arrow.clockwise") }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.text("Refresh All"))
+                .accessibilityIdentifier("search.refreshAll")
+            #else
             if trailing && Self.steadyActionsLast {
                 searchMomentaryActions(config)
                 searchSteadyActions(config)
@@ -1198,6 +1212,7 @@ struct GlobalSearchView: View {
                 searchSteadyActions(config)
                 searchMomentaryActions(config)
             }
+            #endif
         }
         .fixedSize()
     }
@@ -1330,17 +1345,7 @@ struct GlobalSearchView: View {
             }.searchAction()
         }
         #endif
-        #if os(iOS)
-        Button { refreshAll(config) } label: {
-            Image(systemName: "arrow.clockwise").font(.system(size: 15, weight: .semibold))
-                .frame(width: SourceStrip.controlSize, height: SourceStrip.controlSize)
-                .glassOrFill(.regular.interactive(), Color.primary.opacity(0.06), in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(L10n.text("Refresh All"))
-        .accessibilityIdentifier("search.refreshAll")
-        #endif
+
     }
 
     /// The buttons a search always shows: which sources it asks and how the results are drawn — on the TV, its two
@@ -1467,9 +1472,14 @@ struct GlobalSearchView: View {
             SearchWidthMenu()
         } label: {
             HStack(spacing: 4) {
+                #if os(iOS)
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.footnote.weight(.semibold))
+                #else
                 Image(systemName: showsList ? "list.bullet" : "square.grid.2x2")
                     .font(.footnote.weight(.semibold))
                     .contentTransition(.symbolEffect(.replace))
+                #endif
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
             }
             .frame(minWidth: 16)
@@ -1613,10 +1623,15 @@ struct GlobalSearchView: View {
                     HStack {
                         Text(L10n.text("Recent Searches")).font(.title3.weight(.bold))
                         Spacer()
+                        #if os(iOS)
+                        Button { historyData = Data() } label: { searchRoundIcon("trash") }
+                            .buttonStyle(.plain).accessibilityLabel(L10n.text("Clear"))
+                        #else
                         Button(L10n.text("Clear")) { historyData = Data() }.buttonStyle(.plain).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).frame(minHeight: 44)
+                        #endif
                     }
                     #if os(iOS)
-                    SearchHistoryTags(queries: history, search: useHistory, remove: removeSearch)
+                    SearchHistoryTags(queries: history, search: useHistory)
                     #else
                     queryList(history.map { ($0, "clock.arrow.circlepath") }, removable: true)
                     #endif
@@ -1638,6 +1653,13 @@ struct GlobalSearchView: View {
     }
 
     #if !os(tvOS)
+    private func searchRoundIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+            .frame(width: SourceStrip.controlSize, height: SourceStrip.controlSize)
+            .glassOrFill(.regular.interactive(), Color.primary.opacity(0.06), in: Circle())
+            .contentShape(Circle())
+    }
+
     private var hotBoardInterval: Int {
         [3, 6, 12, 24].contains(hotRefreshHours) ? hotRefreshHours : 3
     }
@@ -1655,15 +1677,14 @@ struct GlobalSearchView: View {
                     }
                     Button(L10n.text("Hide Trending Searches"), systemImage: "eye.slash") { trendingOff = true }
                 } label: {
-                    Image(systemName: "clock").font(.subheadline.weight(.semibold))
+                    searchRoundIcon("clock")
                 }
+                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
                 .accessibilityLabel(L10n.text("Chart Refresh Interval"))
                 Button {
                     Task { await updateHotBoards(force: true) }
                 } label: {
-                    Image(systemName: "arrow.clockwise").font(.subheadline.weight(.semibold))
-                        .frame(width: 36, height: 36)
-                        .glassOrFill(.regular.interactive(), Color.primary.opacity(0.06), in: Circle())
+                    searchRoundIcon("arrow.clockwise")
                 }
                 .buttonStyle(.plain).disabled(hotLoading)
                 .accessibilityLabel(L10n.text("Refresh"))
@@ -2322,6 +2343,24 @@ private struct QuietPillStyle: ButtonStyle {
 }
 #endif
 
+#if !os(tvOS)
+private struct SearchHeaderBar<Bar: View>: ViewModifier {
+    @ViewBuilder let bar: () -> Bar
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+                .safeAreaInset(edge: .top, spacing: 0) { bar().background { Backdrop() } }
+        } else {
+            content.safeAreaInset(edge: .top, spacing: 0) { bar().background { Backdrop() } }
+        }
+        #else
+        content.topBar(hardEdge: true) { bar() }
+        #endif
+    }
+}
+#endif
+
 private extension View {
     @ViewBuilder func searchAction(selected: Bool = false) -> some View {
         #if os(tvOS)
@@ -2739,7 +2778,7 @@ struct RecommendationsView: View {
                 }
             }
             #endif
-            if model.busy, let site {
+            if !groupedWatch, model.busy, let site {
                 LoadingCard { .source(site, origin: config.origin, title: L10n.text("Loading recommendations…")) }
             }
             if model.busy && model.items.isEmpty { PosterSkeletonGrid(landscape: site.map { expectsVideoTiles($0, category: nil) } ?? false) }
@@ -2752,7 +2791,8 @@ struct RecommendationsView: View {
             }
             if let category, let current = model.categories.first(where: { $0.id == category }), !current.filters.isEmpty {
                 CategoryFilterBar(filters: current.filters, choices: categoryFilters,
-                                  memoryKey: model.site.map { PinnedTabs.scope(site: $0, origin: config.origin) + "|" + current.id })
+                                  memoryKey: model.site.map { PinnedTabs.scope(site: $0, origin: config.origin) + "|" + current.id },
+                                  plainWatchStyle: groupedWatch)
                 { categoryFilters = $0 }.tvFocusSection()
             }
             if category != nil, let loadedSite = model.site {
@@ -2762,7 +2802,7 @@ struct RecommendationsView: View {
                     .foregroundStyle(.secondary)
             }
             if category == nil, !model.items.isEmpty, let loadedSite = model.site {
-                if (loadedSite.raw["indexs"]?.int ?? 0) == 1 {
+                if !groupedWatch, (loadedSite.raw["indexs"]?.int ?? 0) == 1 {
                     Text(L10n.text("Choose a title to find it across your sources.")).font(.subheadline).foregroundStyle(.secondary)
                 }
                 let shape = coverShapeChoice.shape(loadedSite.coverRatio ?? covers.sampled)
@@ -3069,7 +3109,7 @@ struct RecommendationsView: View {
             Button(L10n.text("Retry")) { Task { await browser.load(browser.request, client: client) } }
         }
         if !browser.videos.isEmpty {
-            if isIndex && browser.videos.contains(where: \.namesTitle) {
+            if !groupedWatch && isIndex && browser.videos.contains(where: \.namesTitle) {
                 Text(L10n.text("Choose a title to find it across your sources.")).font(.subheadline).foregroundStyle(.secondary)
             }
             let shape = categoryShape(loadedSite)

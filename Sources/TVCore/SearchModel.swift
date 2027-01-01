@@ -20,8 +20,9 @@ import Observation
     public private(set) var paused: [Site] = []
     /// Keys of the sources this search asks: searchable, not hidden by the viewer, not paused.
     public private(set) var asking: Set<String> = []
-    /// Asks only the first sources, each for a set time (#4925: Discover's title page); nil asks every source for as long
-    /// as it takes, as the Search tab does. Read when a search starts: change it before calling `search`.
+    /// Asks only the first sources, each for a set time (#4925: Discover's title page); nil asks every source, each
+    /// with `SearchLimits.global`'s time, as the Search tab does. Read when a search starts: change it before
+    /// calling `search`.
     @ObservationIgnored public var limits: SearchLimits?
     /// The sources `limits` left out of this search, in the order they would have been asked. A retry or a resumed
     /// search doesn't ask them; `askLeftOut` does, when the viewer asks.
@@ -456,7 +457,7 @@ import Observation
         // for good, and the answers were never cached for a repeated search.
         total = completed + sites.count
         asking.formUnion(sites.map(\.key))
-        run(sites, config: config)
+        run(sites, config: config, retryFailures: retryFailures)
     }
 
     /// The viewer asked for the sources a limited search left out (#4925): they are asked now, each with the same time
@@ -489,7 +490,7 @@ import Observation
             + sites.filter { place[$0.id] != nil }.sorted { place[$0.id]! < place[$1.id]! }
     }
 
-    private func run(_ sites: [Site], config: Subscription, forceRefresh: Bool = false) {
+    private func run(_ sites: [Site], config: Subscription, forceRefresh: Bool = false, retryFailures: Bool = false) {
         let token = generation
         let keyword = keyword
         stopped = false; busy = !sites.isEmpty
@@ -511,7 +512,7 @@ import Observation
             guard self.generation == token else { return }
             self.waitingSources = ordered
             await GlobalSearch.search(sites: ordered, origin: config.origin, jarURL: config.spiderURL, query: keyword, http: self.http,
-                                      limits: forceRefresh ? nil : self.limits, onStart: { site in
+                                      limits: forceRefresh ? .global : (self.limits ?? (retryFailures ? nil : .global)), onStart: { site in
                 await self.started(site, token: token)
             }) { result in
                 await self.receive(result, token: token)
