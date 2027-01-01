@@ -1717,6 +1717,21 @@ struct DownloadPicker: View {
     @State private var pickerDetent: PresentationDetent = .large
     @StoredSetting("download.picker.fileNames") private var pickerUsesFileNames = false
     @State private var pickerEntries: [Episode.ID: PickerEntry] = [:]
+    @State private var pickerFrames: [Episode.ID: CGRect] = [:]
+    @State private var pickerDrag: PickerDrag?
+    @GestureState private var pickerDragging = false
+    private static let pickerSpace = "downloadPickerSelection"
+    private struct PickerDrag {
+        let adds: Bool
+        var previous: CGPoint
+        var visited: Set<Episode.ID> = []
+    }
+    private struct PickerFrames: PreferenceKey {
+        static let defaultValue: [Episode.ID: CGRect] = [:]
+        static func reduce(value: inout [Episode.ID: CGRect], nextValue: () -> [Episode.ID: CGRect]) {
+            value.merge(nextValue(), uniquingKeysWith: { _, next in next })
+        }
+    }
     private struct PickerEntry: Sendable {
         let title: String?
         let metadata: String?
@@ -1784,6 +1799,10 @@ struct DownloadPicker: View {
                     }
                 }
             }
+            .coordinateSpace(name: Self.pickerSpace)
+            .onPreferenceChange(PickerFrames.self) { pickerFrames = $0 }
+            .onChange(of: pickerDragging) { _, active in if !active { pickerDrag = nil } }
+            .scrollDisabled(pickerDragging)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             ViewThatFits(in: .horizontal) {
@@ -1895,6 +1914,8 @@ struct DownloadPicker: View {
         .buttonStyle(.plain).disabled(locked)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .accessibilityHint(Text(episode.name))
+        .background { pickerFrame(episode) }
+        .overlay(alignment: .topTrailing) { if !locked { pickerDragTarget(episode) } }
     }
 
     private func pickerFileRow(_ episode: Episode) -> some View {
@@ -1925,6 +1946,112 @@ struct DownloadPicker: View {
         }
         .buttonStyle(.plain).disabled(locked)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .background { pickerFrame(episode) }
+        .overlay(alignment: .topLeading) { if !locked { pickerDragTarget(episode) } }
+    }
+
+    private func pickerFrame(_ episode: Episode) -> some View {
+        GeometryReader { proxy in
+            Color.clear.preference(key: PickerFrames.self,
+                                   value: [episode.id: proxy.frame(in: .named(Self.pickerSpace))])
+        }
+    }
+
+    /// Starting on a check mark paints selection; starting on a title still scrolls the list normally.
+    /// The first touched item selects the mode (add/remove), and crossing a row twice never toggles it back.
+    @ViewBuilder private func pickerDragTarget(_ episode: Episode) -> some View {
+        let target = Color.clear.frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .onTapGesture { pickerToggle(episode) }
+            .accessibilityHidden(true)
+        if #available(iOS 18, *) {
+            target.gesture(PickerCheckmarkPan(space: Self.pickerSpace, changed: { start, point in
+                beginPickerDrag(episode, at: start)
+                applyPickerDrag(at: point)
+            }, ended: { pickerDrag = nil }))
+        } else {
+            target.highPriorityGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .named(Self.pickerSpace))
+                    .updating($pickerDragging) { _, active, _ in active = true }
+                    .onChanged { gesture in
+                        beginPickerDrag(episode, at: gesture.startLocation)
+                        applyPickerDrag(at: gesture.location)
+                    }
+                    .onEnded { gesture in
+                        applyPickerDrag(at: gesture.location)
+                        pickerDrag = nil
+                    }
+            )
+        }
+    }
+
+    private func beginPickerDrag(_ episode: Episode, at start: CGPoint) {
+        guard pickerDrag == nil else { return }
+        pickerDrag = PickerDrag(adds: !selection.contains(episode.id), previous: start)
+        applyPickerDrag(at: start, anchor: episode.id)
+    }
+
+    /// The pan exists only on the checkmark hit area, not the title or thumbnail. Scroll waits for its decision.
+    @available(iOS 18, *)
+    private struct PickerCheckmarkPan: UIGestureRecognizerRepresentable {
+        let space: String
+        let changed: (CGPoint, CGPoint) -> Void
+        let ended: () -> Void
+        @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+            var start: CGPoint?
+            func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+                other is UIPanGestureRecognizer && !(other is UIScreenEdgePanGestureRecognizer)
+            }
+        }
+        func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+        func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+            let pan = UIPanGestureRecognizer()
+            pan.maximumNumberOfTouches = 1
+            pan.delegate = context.coordinator
+            return pan
+        }
+        func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+            let point = context.converter.location(in: .named(space))
+            switch pan.state {
+            case .began:
+                let delta = context.converter.translation(in: .named(space)) ?? .zero
+                let start = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
+                context.coordinator.start = start
+                changed(start, point)
+            case .changed:
+                if let start = context.coordinator.start { changed(start, point) }
+            case .ended:
+                if let start = context.coordinator.start { changed(start, point) }
+                context.coordinator.start = nil
+                ended()
+            case .cancelled, .failed:
+                context.coordinator.start = nil
+                ended()
+            default: break
+            }
+        }
+    }
+
+    private func applyPickerDrag(at point: CGPoint, anchor: Episode.ID? = nil) {
+        guard var drag = pickerDrag else { return }
+        let dx = point.x - drag.previous.x, dy = point.y - drag.previous.y
+        // Sample the segment as well as its endpoint: a quick swipe must not skip the cards between events.
+        let steps = max(1, min(200, Int(ceil(hypot(dx, dy) / 8))))
+        let points = (0...steps).map { step in
+            let t = CGFloat(step) / CGFloat(steps)
+            return CGPoint(x: drag.previous.x + dx * t, y: drag.previous.y + dy * t)
+        }
+        let unlocked = Set(available.map(\.id))
+        var touched = Set(pickerFrames.compactMap { id, frame in
+            points.contains(where: { frame.contains($0) }) ? id : nil
+        })
+        if let anchor { touched.insert(anchor) }
+        touched.formIntersection(unlocked)
+        touched.subtract(drag.visited)
+        if drag.adds { selection.formUnion(touched) } else { selection.subtract(touched) }
+        drag.visited.formUnion(touched)
+        drag.previous = point
+        pickerDrag = drag
     }
 
     private func pickerToggle(_ episode: Episode) {

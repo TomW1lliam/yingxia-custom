@@ -513,6 +513,7 @@ struct HistoryCard: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.openWatchResume) private var openWatchResume
     #endif
     let entry: PlaybackHistoryEntry
     /// Whether the card is selected while managing history; nil outside managing.
@@ -662,10 +663,20 @@ struct HistoryCard: View {
             #if os(iOS)
             // On an iPhone the title's watch page opens and resumes it at the top (`VideoDetailView`).
             // A listening source's episode resumes in the music player instead, with no page under it (#3407).
-            if action == nil, WatchPage.applies(horizontalSizeClass, verticalSizeClass), let client = store.historyClient(entry),
+            if action == nil, (WatchPage.applies(horizontalSizeClass, verticalSizeClass) || WatchPage.playsOnPad), let client = store.historyClient(entry),
                !store.resumesInMusicPlayer(entry, client: client) {
-                RouteLink { VideoDetailView(video: entry.listVideo, client: client, resume: entry) } label: { cardLabel }
+                if WatchPage.playsOnPad, details, let openWatchResume {
+                    Button {
+                        guard drag?.active != true else { return }
+                        openWatchResume(Route(page: VideoDetailView.self) {
+                            AnyView(VideoDetailView(video: entry.listVideo, client: client, resume: entry))
+                        })
+                    } label: { cardLabel }
                     .cardButton()
+                } else {
+                    RouteLink { VideoDetailView(video: entry.listVideo, client: client, resume: entry) } label: { cardLabel }
+                        .cardButton()
+                }
             } else {
                 resumeButton
             }

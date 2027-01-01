@@ -151,6 +151,9 @@ struct RootView: View {
     /// `.id(tabs)`, and a tab whose identity changes), which dropped the stack and sent the viewer back to the
     /// first page after playing a video and switching tabs. RootView lives for the app's whole time in memory.
     @State private var sectionPaths = SectionPaths()
+    #if os(iOS)
+    @State private var pendingWatchResume: Route?
+    #endif
     /// The More tab's stack, untyped so it can hold both More sections and `Route` pages, with one stable
     /// `openRoute` for its life (#272).
     private var moreStack: RoutePath { sectionPaths.path(for: .more) }
@@ -342,6 +345,18 @@ struct RootView: View {
             // The system tab bar on every size class: iOS 26 floats it over content and
             // collapses extra sections into More, which a hand-built bar imitated poorly.
             platformTabs.assistantHost()
+            #if os(iOS)
+                .environment(\.openWatchResume, PhoneTabs.usesGroupedIPad && tabs.contains(.home) ? RouteOpener { route in
+                    // A resume from History opens directly over Watch, so leaving its detail returns to Watch.
+                    if store.watchPage == .home {
+                        sectionPaths.path(for: .home).path = NavigationPath([route])
+                    } else {
+                        // The grouped tab's onChange clears its stack on a VOD/live switch. Give it this page instead.
+                        pendingWatchResume = route
+                    }
+                    store.section = .home
+                } : nil)
+            #endif
             #endif
         }
         // A new language builds every page again, so each says its words in it (#9171): text is read when a page is
@@ -478,7 +493,14 @@ struct RootView: View {
             #if os(iOS)
             // VOD and live retain their section IDs but share the Watch navigation stack.
             .onChange(of: store.watchPage) { _, _ in
-                if PhoneTabs.usesGroupedIPad { sectionPaths.path(for: .home).path = NavigationPath() }
+                if PhoneTabs.usesGroupedIPad {
+                    if let route = pendingWatchResume, store.watchPage == .home {
+                        sectionPaths.path(for: .home).path = NavigationPath([route])
+                    } else {
+                        sectionPaths.path(for: .home).path = NavigationPath()
+                    }
+                    pendingWatchResume = nil
+                }
             }
             .minimizesTabBarOnScroll(collapsesTabBar)
             .background { if FloatingTabBar.inUse { FloatingTabBar(section: tabIdentity(store.section), accent: ColorThemes.shared.current.palette) } }
@@ -1654,6 +1676,9 @@ extension EnvironmentValues {
     /// Pushes a page onto the enclosing stack's path. A page opened with `navigationDestination(item:)` is not on the
     /// path, so a `RouteLink` on it pushed underneath it: the new page only showed after Back.
     @Entry var openRoute: RouteOpener? = nil
+    #if os(iOS)
+    @Entry var openWatchResume: RouteOpener? = nil
+    #endif
     /// The pushed page's route (`Route.id`), for a page to find again what it had loaded when it is built anew.
     @Entry var routePage: UUID? = nil
 }

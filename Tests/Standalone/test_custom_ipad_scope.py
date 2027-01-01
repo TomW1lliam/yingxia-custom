@@ -59,7 +59,7 @@ class CustomIPadScope(unittest.TestCase):
         self.assertIn("SearchHistoryTags(queries: history", search)
         tags = self.read("App/SearchHistoryTags.swift")
         self.assertIn("Button { search(query) }", tags)
-        self.assertIn("Button { remove(query) }", tags)
+        self.assertNotIn("Button { remove(query) }", tags)
         self.assertIn("struct SearchTagFlow: SwiftUI.Layout", tags)
         self.assertEqual(tags.count("subviews: SwiftUI.LayoutSubviews"), 3)
         self.assertIn("AppSection.customExcluded", self.read("App/MoreView.swift"))

@@ -2,40 +2,23 @@
 import SwiftUI
 import TVCore
 
-/// Variable-width search history capsules. Search and remove are separate buttons,
-/// so deleting a term never submits a query. Both have a 44 pt touch target.
+/// Variable-width search history capsules; clearing history is a single toolbar action.
 struct SearchHistoryTags: View {
     let queries: [String]
     let search: (String) -> Void
-    let remove: (String) -> Void
 
     var body: some View {
         SearchTagFlow(spacing: 8) {
             ForEach(Array(queries.enumerated()), id: \.element) { index, query in
-                HStack(spacing: 0) {
-                    Button { search(query) } label: {
-                        Text(query)
-                            .font(.subheadline)
-                            .lineLimit(1)
-                            .padding(.leading, 14)
-                            .padding(.trailing, 4)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(verbatim: query))
-                    .accessibilityIdentifier("search.history.query.\(index)")
-                    Button { remove(query) } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.text("Remove") + ": " + query)
-                    .accessibilityIdentifier("search.history.remove.\(index)")
+                Button { search(query) } label: {
+                    Text(query).font(.subheadline).lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: query))
+                .accessibilityIdentifier("search.history.query.\(index)")
                 .glassSurface(.regular, in: Capsule())
             }
         }

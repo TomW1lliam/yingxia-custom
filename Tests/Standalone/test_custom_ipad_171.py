@@ -17,7 +17,7 @@ class CustomIPad171(unittest.TestCase):
         home = self.read("App/HomeView.swift")
         self.assertIn("HomeHeroPosterPreference.key", home)
         self.assertIn("HeroTintPreference.key", home)
-        self.assertIn("if tablet, usesPosterTint, let paint = tabletPaint", home)
+        self.assertIn("if tablet, !embeddedInWatch, usesPosterTint, let paint = tabletPaint", home)
         self.assertIn("if tablet, showsHomeHeroPoster, let entry", home)
         self.assertIn("remaining: Array(entries.dropFirst())", home)
         self.assertIn("remaining.prefix(4)", home)
@@ -25,6 +25,48 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("home.tablet.fusedHistory", home)
         self.assertIn(".frame(width: 26, height: 3)", home)
         self.assertIn("home.continueWatching.clearHistory", home)
+
+    def test_172_watch_canvas_and_quiet_refresh(self):
+        home = self.read("App/HomeView.swift")
+        unified = home.split("struct UnifiedWatchPage: View", 1)[1].split("struct HomeView: View", 1)[0]
+        self.assertIn("DiscoverBackdrop(paint: tintPaint", unified)
+        self.assertIn("sharedTabletPaint: paint", unified)
+        self.assertIn("Backdrop()", unified)
+        self.assertNotIn(".background(.regularMaterial)", unified)
+        search = self.read("App/DiscoveryView.swift")
+        self.assertIn("if !groupedWatch, model.busy, let site", search)
+        self.assertEqual(search.count("if !groupedWatch"), 3)
+        self.assertIn("plainWatchStyle: groupedWatch", search)
+
+    def test_172_resume_and_episode_sort(self):
+        detail = self.read("App/SitesView.swift")
+        self.assertIn("if showsPadPage, !resumed { fullScreen = true }", detail)
+        self.assertIn("old == resume.id, new == nil, watchChannel == nil", detail)
+        self.assertIn("if items.count > 1 { episodeOrderButton }", detail)
+        self.assertIn("watchLayout || showsPadPage", detail)
+        root = self.read("App/RootView.swift")
+        self.assertIn("NavigationPath([route])", root)
+        self.assertIn("pendingWatchResume = route", root)
+        history = self.read("App/PlaybackHistoryView.swift")
+        self.assertIn("WatchPage.playsOnPad, details, let openWatchResume", history)
+
+    def test_172_picker_drag_and_search_toolbar(self):
+        picker = self.read("App/DownloadsView.swift")
+        self.assertIn("PickerCheckmarkPan", picker)
+        self.assertIn("touched.formIntersection(unlocked)", picker)
+        self.assertIn("touched.subtract(drag.visited)", picker)
+        self.assertIn("selection.formUnion(touched)", picker)
+        self.assertIn("selection.subtract(touched)", picker)
+        search = self.read("App/DiscoveryView.swift")
+        actions = search.split("private func searchActions", 1)[1].split("private static var steadyActionsLast", 1)[0]
+        self.assertLess(actions.index("searchSteadyActions(config)"), actions.index("refreshAll(config)"))
+        self.assertIn("Button { editingSearchSources = true } label: { compactScopeLabel }", search)
+        self.assertIn('searchRoundIcon("trash")', search)
+        self.assertIn('searchRoundIcon("clock")', search)
+        self.assertIn('searchRoundIcon("arrow.clockwise")', search)
+        self.assertIn("SearchHeaderBar", search)
+        self.assertIn("scrollEdgeEffectHidden(true, for: .top)", search)
+        self.assertNotIn("Button { remove(query) }", self.read("App/SearchHistoryTags.swift"))
 
     def test_watch_header_and_scope(self):
         search = self.read("App/DiscoveryView.swift")
