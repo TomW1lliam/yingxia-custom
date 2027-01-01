@@ -446,8 +446,8 @@ public enum TMDBMatch {
         try await read(type, request: URLRequest(url: url), session: session)
     }
 
-    /// The catalog and title reads use the same Worker budget. Coalesce identical reads and honor a refusal before
-    /// dispatching any more. The match stream is a different endpoint with its own limit.
+    /// Coalesce identical reads and honor a refusal within its endpoint rather than disabling unrelated lists.
+    /// The match stream is a different endpoint with its own limit.
     static func read<T: Decodable>(_ type: T.Type, request: URLRequest, session: URLSession) async throws -> T {
         let data: Data
         if session === URLSession.shared {
@@ -786,29 +786,53 @@ public actor TMDBMatchStore {
     func count() -> Int { (try? database?.read { try $0.scalar("SELECT count(*) FROM tmdb_matches") ?? 0 }) ?? 0 }
 }
 
-/// One cooldown for the Worker's shared read budget, not one retry loop for every SwiftUI card.
+/// A refusal is not proof that every endpoint on this host is unavailable. In particular the
+/// details daily limit must not suppress the independently cached catalog and calendar.
+struct TMDBReadCooldown {
+    private var daily: [String: TMDBMatch.Failure] = [:]
+    private var temporary: [URL: TMDBMatch.Failure] = [:]
+
+    static func endpoint(_ url: URL) -> String {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        parts?.query = nil
+        parts?.fragment = nil
+        return parts?.string ?? url.absoluteString
+    }
+
+    mutating func failure(for url: URL, now: Date = Date()) -> TMDBMatch.Failure? {
+        daily = daily.filter { ($0.value.retryAt ?? .distantPast) > now }
+        temporary = temporary.filter { ($0.value.retryAt ?? .distantPast) > now }
+        return daily[Self.endpoint(url)] ?? temporary[url]
+    }
+
+    mutating func record(_ failure: TMDBMatch.Failure, for url: URL) {
+        guard let until = failure.retryAt else { return }
+        if failure.resetsAt != nil {
+            let endpoint = Self.endpoint(url)
+            if (daily[endpoint]?.retryAt ?? .distantPast) < until { daily[endpoint] = failure }
+        } else if (temporary[url]?.retryAt ?? .distantPast) < until {
+            temporary[url] = failure
+        }
+    }
+}
+
+/// One request/endpoint cooldown, not one retry loop for every SwiftUI card.
 private actor TMDBReadGate {
     static let shared = TMDBReadGate()
     private var running: [URL: Task<Data, Error>] = [:]
-    private var blocked: [String: TMDBMatch.Failure] = [:]
+    private var cooldown = TMDBReadCooldown()
 
     func data(for request: URLRequest, session: URLSession) async throws -> Data {
         try Task.checkCancellation()
         guard let url = request.url else { throw URLError(.badURL) }
-        let host = url.host() ?? ""
-        if let failure = blocked[host], let retryAt = failure.retryAt {
-            if retryAt > Date() { throw failure }
-            blocked[host] = nil
-        }
         if let task = running[url] { return try await task.value }
+        if let failure = cooldown.failure(for: url) { throw failure }
         let task: Task<Data, Error> = Task {
             defer { running[url] = nil }
             do {
                 return try await Self.fetch(request, session: session)
             } catch let failure as TMDBMatch.Failure {
-                if let until = failure.retryAt, (blocked[host]?.retryAt ?? .distantPast) < until {
-                    blocked[host] = failure
-                }
+                cooldown.record(failure, for: url)
                 throw failure
             }
         }

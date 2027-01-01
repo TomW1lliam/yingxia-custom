@@ -249,7 +249,10 @@ import TVCore
                 guard let (feed, key, freshFor) = remaining.next() else { return }
                 group.addTask {
                     (feed, await answers.refresh(key, freshFor: freshFor, force: refresh) {
-                        try await TMDBCatalog.page(feed, language: language, reload: refresh)
+                        let page = try await TMDBCatalog.page(feed, language: language, reload: refresh)
+                        // A curated feed returning no titles is not a replacement for a valid kept answer.
+                        guard !page.items.isEmpty else { throw URLError(.zeroByteResource) }
+                        return page
                     })
                 }
             }
@@ -266,7 +269,7 @@ import TVCore
                 case .failed:
                     if feed == .featured { featuredAnswered = true }
                     // The carousel falls back to Trending This Week instead (and before the Worker serves `featured`).
-                    else if self.page(feed) == nil { failures.insert(feed) }
+                    else if self.items(feed).isEmpty { failures.insert(feed) }
                 }
             }
         }
@@ -384,18 +387,32 @@ struct DiscoverView: View {
     /// IMDb's and Douban's charts of the day (#631), or this week's TMDB trending titles when those didn't load.
     /// Not trending while they still may: the carousel would change under the viewer.
     private var featured: [TMDBCatalog.Item] {
-        let charts = model.items(.featured).filter { $0.poster != nil }
-        guard charts.isEmpty, model.featuredAnswered else { return Array(charts.prefix(10)) }
-        return Array(model.items(.trending).filter { $0.poster != nil }.prefix(8))
+        let charts = model.items(.featured).filter { $0.poster != nil || $0.backdrop != nil }
+        if !charts.isEmpty { return Array(charts.prefix(10)) }
+        guard model.featuredAnswered else { return [] }
+        // Use genuine TMDB identities from any healthy catalogue. No fabricated IDs or metadata.
+        var seen = Set<String>()
+        let alternatives = [TMDBCatalog.Feed.trending, .nowPlaying, .onTheAir, .television, .chinese, .topMovies, .topTelevision]
+            .flatMap { model.items($0) } + model.popular + model.upcoming
+        return Array(alternatives.filter { ($0.poster != nil || $0.backdrop != nil) && seen.insert($0.key).inserted }.prefix(8))
     }
     /// The carousel's titles as shown. A newer list (a background refresh) comes in only once its first cover is painted,
     /// and the title on show stays where the new list still has it: the hero doesn't go blank or jump under the viewer.
     @State private var heroItems: [TMDBCatalog.Item] = []
     private var hero: [TMDBCatalog.Item] { heroItems.isEmpty ? featured : heroItems }
+    /// If even the TMDB catalogue is unavailable, use a real Douban item and its own detail route.
+    /// Never pretend a Douban subject number is a TMDB ID.
+    private var doubanHero: DoubanCatalog.Item? {
+        guard hero.isEmpty, model.featuredAnswered else { return nil }
+        return activeDoubanFeeds.flatMap { model.douban[$0] ?? [] }.first { $0.cover != nil }
+    }
+    @State private var doubanHeroPaint: DiscoverPaint?
+    private var activeHeroPaint: DiscoverPaint? { hero.isEmpty ? doubanHeroPaint : heroState.paint }
 
     private func adopt(_ next: [TMDBCatalog.Item]) async {
         let shown = heroItems
-        guard !shown.isEmpty, !next.isEmpty, next.map(\.key) != shown.map(\.key) else { heroItems = next; return }
+        guard !next.isEmpty else { return }
+        guard !shown.isEmpty, next.map(\.key) != shown.map(\.key) else { heroItems = next; return }
         let current = heroState.id ?? shown.first?.key
         let stays = next.contains { $0.key == current }
         if !stays, let first = next.first, heroState.paints[first.key] == nil {
@@ -413,7 +430,7 @@ struct DiscoverView: View {
         let heroShown = visible(.hero)
         // Edit Layout and the TMDB note sit at the foot of the page: under the spinner they showed for a moment on every
         // first visit, then the shelves pushed them away (#2036).
-        let waiting = hero.isEmpty && (!model.restored || model.loading || !model.loaded)
+        let waiting = hero.isEmpty && doubanHero == nil && (!model.restored || model.loading || !model.loaded)
         GeometryReader { proxy in
             let heroHeight = DiscoverLayout.heroHeight(proxy.size.width)
             #if os(tvOS)
@@ -422,7 +439,11 @@ struct DiscoverView: View {
             let words = DiscoverLayout.heroWords(proxy.size), leads = DiscoverLayout.heroLeads(proxy.size)
             #endif
             ZStack(alignment: .top) {
-                if heroShown {
+                if heroShown, doubanHero != nil {
+                    DiscoverBackdrop(paint: doubanHeroPaint, width: proxy.size.width, heroHeight: heroHeight, scrollY: heroState.scrollY,
+                                     trailer: nil, playsTrailer: false, usesPosterTint: true, fitsWidth: heroHeight > proxy.size.width, shadesLeading: leads)
+                        .allowsHitTesting(false)
+                } else if heroShown {
                     DiscoverHeroBackground(state: heroState, items: hero, refresh: model.coverRefresh, width: proxy.size.width, height: heroHeight, leads: leads,
                                            // The search's cover is see-through (#2610): the trailer stops under it.
                                            active: onScreen && scenePhase == .active && !searchShown, usesPosterTint: usesPosterTint)
@@ -461,7 +482,8 @@ struct DiscoverView: View {
                                     #endif
                                     .accessibilityIdentifier("discover.retry")
                                 }
-                                if !model.loading, model.loaded, model.empty {
+                                if !model.loading, model.loaded, model.empty, model.douban.values.allSatisfy(\.isEmpty),
+                                   model.popular.isEmpty, model.upcoming.isEmpty, model.calendar.isEmpty {
                                     EmptyResults(symbol: "film", title: L10n.text("No Titles Available"), message: L10n.text("Please try again later."),
                                                  // The failure row above already offers a retry.
                                                  action: model.failures.isEmpty && !model.collectionsFailed ? L10n.text("Try Again") : nil) { Task { await model.load() } }
@@ -529,7 +551,7 @@ struct DiscoverView: View {
             .ignoresSafeArea(edges: heroShown ? .top : [])
             #endif
         }
-        .modifier(DiscoverHeroTheme(state: heroState, hero: heroShown && usesPosterTint, systemScheme: systemScheme))
+        .modifier(DiscoverHeroTheme(paint: activeHeroPaint, hero: heroShown && usesPosterTint, systemScheme: systemScheme))
         .navigationTitle("")
         .onChange(of: seriesRegion) { _, region in
             Task { await seriesCalendars.load(region) }
@@ -540,7 +562,7 @@ struct DiscoverView: View {
         #if os(tvOS)
         .barsColorScheme(.dark)
         #else
-        .barsColorScheme(heroShown && usesPosterTint ? (heroState.paint?.isDark == false ? .light : .dark) : (systemScheme == .light ? .light : .dark))
+        .barsColorScheme(heroShown && usesPosterTint ? (activeHeroPaint?.isDark == false ? .light : .dark) : (systemScheme == .light ? .light : .dark))
         #endif
         #endif
         #if os(tvOS)
@@ -596,7 +618,7 @@ struct DiscoverView: View {
         .ignoresSafeArea(edges: heroShown ? .top : [])
         #endif
         #if os(macOS)
-        .heroUnderToolbar(heroShown && !pastHero, scheme: usesPosterTint ? (heroState.paint?.isDark == false ? .light : .dark) : systemScheme)
+        .heroUnderToolbar(heroShown && !pastHero, scheme: usesPosterTint ? (activeHeroPaint?.isDark == false ? .light : .dark) : systemScheme)
         #endif
         .onAppear { onScreen = true }
         .onDisappear {
@@ -611,6 +633,11 @@ struct DiscoverView: View {
         #endif
         .task { await model.load(first: feedsInOrder) }
         .task(id: featured) { await adopt(featured) }
+        .task(id: doubanHero?.cover) {
+            guard let url = doubanHero?.cover else { doubanHeroPaint = nil; return }
+            let paint = await DiscoverPainter.shared.paint(url, headers: ["Referer": DoubanCatalog.referer])
+            if !Task.isCancelled { doubanHeroPaint = paint }
+        }
         // Back in the app after a while: lists that have aged are asked for again, in the background.
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, onScreen else { return }
@@ -711,6 +738,19 @@ struct DiscoverView: View {
                 #else
                 DiscoverHeroCarousel(items: hero, state: heroState, width: width, height: words, leads: leads, usesPosterTint: usesPosterTint).padding(.bottom, -15)
                 #endif
+            } else if let item = doubanHero {
+                RouteLink { DoubanTitleView(item: item) } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Spacer(minLength: 0)
+                        Text(ContentText.display(item.title)).font(.largeTitle.weight(.bold)).lineLimit(2)
+                        DoubanCaption(item: item, size: 16)
+                        if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).lineLimit(2) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(DiscoverLayout.gutter)
+                    .frame(height: words, alignment: .bottomLeading)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("discover.doubanFallbackHero")
             }
         case .douban: doubanShelves
         case .upcoming: upcomingShelf
@@ -1315,7 +1355,7 @@ struct DiscoverView: View {
 }
 
 private struct DiscoverHeroTheme: ViewModifier {
-    let state: DiscoverHeroState
+    let paint: DiscoverPaint?
     /// Off: Featured Titles is hidden, so there is no dark poster behind the shelves.
     let hero: Bool
     let systemScheme: ColorScheme
@@ -1326,7 +1366,7 @@ private struct DiscoverHeroTheme: ViewModifier {
         // With the hero off, follow the chosen appearance: a light-mode viewer otherwise got a black
         // Discover page while every other tab stayed light (#4291). With it on, keep the hero's own
         // light/dark choice so the white ink still reads over the poster.
-        let light = hero ? (state.paint?.isDark == false) : (systemScheme == .light)
+        let light = hero ? (paint?.isDark == false) : (systemScheme == .light)
         content.foregroundStyle(light ? Color.black : Color.white)
             .environment(\.colorScheme, light ? .light : .dark)
         #endif
@@ -2842,7 +2882,10 @@ private struct DoubanListView: View {
     }
     init(feed: DoubanCatalog.Feed, initial: [DoubanCatalog.Item]) {
         self.feed = feed
-        _items = State(initialValue: initial)
+        // The shelf's titles can come from a kept list, which never went through the parser's
+        // de-duplication: one title twice is one identity twice in the grid below (#11639).
+        var seen = Set<String>()
+        _items = State(initialValue: initial.filter { seen.insert($0.id).inserted })
     }
     var body: some View {
         ScrollView {
@@ -2907,6 +2950,10 @@ private struct DoubanListView: View {
         .background { DiscoverCanvas(poster: items.first?.cover) }
         .foregroundStyle(.white).preferredColorScheme(.dark)
         .task { if items.isEmpty { await loadMore() } }
+        // Opening this list quits the app for one Mac viewer (#11639), with no log saying how far it
+        // got: this line, then a page line, then a title line, or none of them, separates the grid,
+        // the next page and a title's own page.
+        .onAppear { Diagnostics.shared.record(.info, "douban", "list=\(feed.rawValue) opened titles=\(items.count)") }
     }
     private var sortMenu: some View {
         Menu {
@@ -2976,7 +3023,13 @@ private struct DoubanListView: View {
             let fresh = page.filter { seen.insert($0.id).inserted }
             items += fresh
             ended = fresh.isEmpty
-        } catch { if !Task.isCancelled { failed = true } }
+            Diagnostics.shared.record(.info, "douban", "list=\(feed.rawValue) page titles=\(items.count) fresh=\(fresh.count)")
+        } catch {
+            if !Task.isCancelled {
+                failed = true
+                Diagnostics.shared.record(.warning, "douban", "list=\(feed.rawValue) page failed=\(String(reflecting: error))")
+            }
+        }
     }
 }
 
@@ -2999,12 +3052,14 @@ private struct DoubanTitleView: View {
             // The row already asked the TMDB Worker (DoubanMatchStore): its title opens at once.
             if let known = DoubanMatchStore.shared.entry(item.id).match {
                 match = known.catalogItem
+                Diagnostics.shared.record(.info, "douban", "title=\(item.id) matched=true kept=true")
                 looked = true
                 return
             }
             let results = (try? await TMDBMatch.search(DoubanCatalog.searchTitle(item))) ?? []
             guard !Task.isCancelled else { return }
             match = DoubanCatalog.match(item, in: results)?.catalogItem
+            Diagnostics.shared.record(.info, "douban", "title=\(item.id) matched=\(match != nil)")
             looked = true
         }
     }

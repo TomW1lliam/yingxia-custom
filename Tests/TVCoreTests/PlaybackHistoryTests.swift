@@ -849,3 +849,21 @@ private func historyContext(video: String = "series", episode: String = "1", sou
     let old = #"{"origin":"https://example.com/sub.json","sourceKey":"source","sourceName":"Movies","videoID":"series","videoName":"Series","episodeID":"1","episodeName":"Episode 1","episodeFlag":"line"}"#
     #expect(try JSONDecoder().decode(PlaybackHistoryContext.self, from: Data(old.utf8)).episodeTotal == nil)
 }
+
+@Test @MainActor func removingFromContinueWatchingPreservesHistoryAndReplayRestoresIt() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "history.json")
+    let history = PlaybackHistory(file: file)
+    let context = historyContext()
+    history.record(context, position: 80, duration: 1800)
+    history.leaveContinueWatching([context.id])
+    #expect(WatchNowQueue.continueWatching(history.entries).isEmpty)
+    #expect(history.entries.first?.resumePosition == 80)
+    #expect(await history.flushPersistence())
+    let restored = PlaybackHistory(file: file)
+    #expect(restored.entries.first?.leftContinueWatching == true)
+    restored.record(context, position: 80, duration: 1800)
+    #expect(WatchNowQueue.continueWatching(restored.entries).first?.resumePosition == 80)
+    #expect(await restored.flushPersistence())
+}

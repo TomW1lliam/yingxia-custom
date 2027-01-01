@@ -261,6 +261,14 @@ struct HomeView: View {
             #endif
         }
         .festivalCelebration()
+        .alert(L10n.text("Remove selected history and its cached content?"), isPresented: $confirmsClearHistory) {
+            Button(L10n.text("Remove from history"), role: .destructive) {
+                store.removeHistory(Set(store.visibleHistory.map(\.id)))
+            }.accessibilityIdentifier("history.confirmDelete")
+            Button(L10n.text("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L10n.text("Removing a title also clears its cached content and skip times."))
+        }
         .historyDetailsDestination()
         .task {
             // Yield so this navigation paints the placeholders before the source row and posters are laid out.
@@ -550,9 +558,6 @@ struct HomeView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.continueWatching.clearHistory")
-                .historyDeleteConfirmation(isPresented: $confirmsClearHistory) {
-                    store.removeHistory(Set(store.visibleHistory.map(\.id)))
-                }
             }
             #if os(iOS)
             if tablet, showsHomeHeroPoster, let entry = entries.first, let paint = tabletPaint {
@@ -564,6 +569,17 @@ struct HomeView: View {
             compactWatchShelf(entries)
             #endif
         }
+        #if os(iOS)
+        .sheet(item: $tabletChangingSource) { selected in
+            DetailSourcesSheet(name: selected.context.videoName, year: selected.context.year, site: selected.context.sourceKey) { match in
+                tabletChangingSource = nil
+                store.switchHistorySource(selected, to: match)
+            } searchAll: {
+                tabletChangingSource = nil
+                store.searchVideos(selected.context.videoName)
+            }
+        }
+        #endif
     }
 
     private func compactWatchShelf(_ entries: [PlaybackHistoryEntry]) -> some View {
@@ -624,22 +640,12 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("home.tablet.featuredResume")
+        .contentShape(RoundedRectangle(cornerRadius: 12))
         .contextMenu { tabletHistorySourceMenu(entry) }
-        .sheet(item: $tabletChangingSource) { selected in
-            DetailSourcesSheet(name: selected.context.videoName, year: selected.context.year, site: selected.context.sourceKey) { match in
-                tabletChangingSource = nil
-                store.switchHistorySource(selected, to: match)
-            } searchAll: {
-                tabletChangingSource = nil
-                store.searchVideos(selected.context.videoName)
-            }
-        }
     }
 
     @ViewBuilder private func tabletHistorySourceMenu(_ entry: PlaybackHistoryEntry) -> some View {
-        if store.subscription != nil, !entry.context.videoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Button(L10n.text("Change Source"), menuIcon: "arrow.left.arrow.right") { tabletChangingSource = entry }
-        }
+        HistoryEntryMenu(entry: entry, onContinueWatching: true) { tabletChangingSource = entry }
     }
 
     private func tabletRecentCard(_ entry: PlaybackHistoryEntry, width: CGFloat, height: CGFloat) -> some View {

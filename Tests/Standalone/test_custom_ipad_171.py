@@ -168,7 +168,7 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("SearchHotBoard.load(kind, reload: force)", view)
         tmdb = self.read("Sources/TVCore/TMDBMatch.swift")
         self.assertIn("private actor TMDBReadGate", tmdb)
-        self.assertIn("if retryAt > Date() { throw failure }", tmdb)
+        self.assertIn("if let failure = cooldown.failure(for: url) { throw failure }", tmdb)
         self.assertIn("if let task = running[url]", tmdb)
         self.assertIn("retryAt: resetsAt ?? delay.map", tmdb)
         self.assertIn("AnswerCache.discoverKey", tmdb)
@@ -325,11 +325,11 @@ precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mk
     def test_version_and_preflight(self):
         project = self.read("project.yml")
         flow = self.read(".github/workflows/custom-ipad.yml")
-        self.assertIn("MARKETING_VERSION: '1.8.73'", project)
-        self.assertIn("CURRENT_PROJECT_VERSION: '112'", project)
+        self.assertIn("MARKETING_VERSION: '1.8.74'", project)
+        self.assertIn("CURRENT_PROJECT_VERSION: '113'", project)
         self.assertIn("test_custom_ipad_171.py", flow)
         self.assertIn("needs: preflight", flow)
-        self.assertIn("1.8.73 (112)", flow)
+        self.assertIn("1.8.74 (113)", flow)
         self.assertIn("review/ipad-1.8.70", flow)
 
 if __name__ == "__main__":

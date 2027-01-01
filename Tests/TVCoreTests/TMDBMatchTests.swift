@@ -283,3 +283,23 @@ struct TMDBMatchTests {
     #expect(TMDBMatch.tileNumber(nil, name: "4K HDR", titled: true) == nil)
     #expect(TMDBMatch.tileNumber(0, name: "4K HDR", titled: true) == nil)
 }
+
+@Test func discoverReadCooldownDoesNotBlockIndependentCatalogs() {
+    let date = Date(timeIntervalSince1970: 1000)
+    let reset = date.addingTimeInterval(300)
+    let details = URL(string: "https://example.com/details?id=1")!
+    let otherDetails = URL(string: "https://example.com/details?id=2")!
+    let featured = URL(string: "https://example.com/catalog?feed=featured")!
+    let trending = URL(string: "https://example.com/catalog?feed=trending")!
+    var cooldown = TMDBReadCooldown()
+    let daily = TMDBMatch.Failure(code: "http", message: "HTTP 429", resetsAt: reset)
+    cooldown.record(daily, for: details)
+    #expect(cooldown.failure(for: otherDetails, now: date) == daily)
+    #expect(cooldown.failure(for: featured, now: date) == nil)
+    let temporary = TMDBMatch.Failure(code: "http", message: "HTTP 429", retryAt: reset)
+    cooldown.record(temporary, for: featured)
+    #expect(cooldown.failure(for: featured, now: date) == temporary)
+    #expect(cooldown.failure(for: trending, now: date) == nil)
+    #expect(cooldown.failure(for: details, now: reset) == nil)
+    #expect(cooldown.failure(for: featured, now: reset) == nil)
+}

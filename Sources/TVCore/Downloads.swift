@@ -488,7 +488,7 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
         schedule()
     }
 
-    /// Deletes the finished downloads older than `autoDeleteDays`, through the same `remove` a row's Delete uses.
+    /// Deletes completed downloads kept longer than `autoDeleteDays` since completion (not queueing).
     /// A download still running, paused or failed is left alone: it is work in hand, not a cache. Returns how many
     /// went, for the tests and for the note a page may show.
     @discardableResult
@@ -496,7 +496,7 @@ public struct DownloadItem: Codable, Identifiable, Hashable, Sendable {
         let days = autoDeleteDays
         guard days > 0 else { return 0 }
         let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
-        let ids = items.filter { $0.status == .completed && $0.created < cutoff }.map(\.id)
+        let ids = items.filter { $0.status == .completed && ($0.finished ?? $0.created) < cutoff }.map(\.id)
         guard !ids.isEmpty else { return 0 }
         remove(ids)
         return ids.count

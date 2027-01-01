@@ -87,6 +87,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     }
     /// Bumps whenever `subscription` changes, so lists worked out from its sources can be kept until then.
     private(set) var subscriptionRevision = 0
+    @ObservationIgnored private var keptPageRules: (revision: Int, rules: CatalogClient.PageRules)?
     /// Bumps when a source is marked music or video (`SourceMediaKinds`), for menus and the Sources page.
     private(set) var sourceKindsRevision = 0
     /// The address being typed in to add a subscription.
@@ -3424,10 +3425,18 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     func historyClient(_ entry: PlaybackHistoryEntry) -> CatalogClient? {
         guard entry.context.sourceKey != CloudFiles.sourceKey else { return nil }
         if let config = subscription, let site = config.site(forHistory: entry.context) {
-            return CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL).applying(config)
+            return CatalogClient(site: site, origin: config.origin, jarURL: config.spiderURL).applying(pageRules(config))
         }
         // A title of a drive that isn't among the subscription's sources: a WebDAV share's, opened from Cloud Files' posters.
         return CloudFilesSource.drive(sourceKey: entry.context.sourceKey).map { CloudFilesSource.client($0, origin: entry.context.origin) }
+    }
+
+    /// `config`'s page rules, kept until the subscription changes.
+    private func pageRules(_ config: Subscription) -> CatalogClient.PageRules {
+        if let kept = keptPageRules, kept.revision == subscriptionRevision { return kept.rules }
+        let rules = CatalogClient.PageRules(config)
+        keptPageRules = (subscriptionRevision, rules)
+        return rules
     }
 
     /// A watched episode of a listening source (#289) resumes in the music player. On an iPhone its watch page isn't
@@ -3547,6 +3556,11 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
                 return
             }
             guard !Task.isCancelled else { return }
+            // Something else plays by now: this failure is no news, and its alert closed that player (#11674).
+            guard playing == previousPlayback else {
+                Diagnostics.shared.record(.info, "catalog", "resume source=\(entry.context.sourceKey) failed after something else started")
+                return
+            }
             Diagnostics.shared.failure("catalog", "resume source=\(entry.context.sourceKey)" + (missing.map { " missing=\($0)" } ?? ""), error)
             self.error = L10n.text("Unable to resume playback: %@", error.localizedDescription)
         }
