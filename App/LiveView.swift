@@ -9,6 +9,7 @@ private enum FavoriteChannelShortcuts {
 struct LiveView: View {
     var embeddedInWatch = false
     @Environment(Store.self) private var store
+    private var openSourceSettings = SourceSettingsOpener()
     @State private var query = ""
     /// Submitting a search, or picking a recent one, puts the keyboard away, as Global Search does: the
     /// results were left under it (#8731).
@@ -106,7 +107,7 @@ struct LiveView: View {
             } else {
                 EmptyPage(symbol: AppSection.live.icon, title: L10n.text("Connect a Live Subscription"),
                           message: L10n.text("In Settings, add a TVBox subscription with live playlists, an M3U or TXT live playlist, or live plugins."),
-                          action: AppSection.settings.title, actionSymbol: AppSection.settings.icon, perform: { store.section = .settings })
+                          action: L10n.text("Add Live Playlist"), actionSymbol: "plus", perform: { openSourceSettings(.live) })
             }
         }
     }
@@ -124,7 +125,8 @@ struct LiveView: View {
             pages
             #endif
         }
-        .screenBackdrop()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { if !embeddedInWatch { Backdrop() } }
         .tabTitle(embeddedInWatch ? "" : L10n.text("Live TV"))
         // Each time Live TV is opened: the first time its page shows, and on coming back to its tab later.
         .task { if !resumedOnAppear { resumedOnAppear = true; await resumeLastChannel() } }
@@ -136,7 +138,7 @@ struct LiveView: View {
             #if os(iOS)
             // Opens the playlists page Sources has, with its Add already up: no scrolling to its end (#10556).
             ToolbarItem(placement: .primaryAction) {
-                RouteLink { LiveSourcesEditor(presented: false, adds: true) } label: { Image(systemName: "plus") }
+                Button { openSourceSettings(.live) } label: { Image(systemName: "plus") }
                     .accessibilityLabel(L10n.text("Add Live Playlist"))
                     .accessibilityIdentifier("live.addPlaylist")
             }
@@ -179,7 +181,7 @@ struct LiveView: View {
             .padding(.horizontal, 12).frame(minHeight: 44)
             .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
             .disabled(store.liveSources.isEmpty)
-            RouteLink { LiveSourcesEditor(presented: false, adds: true) } label: { Image(systemName: "plus") }
+            Button { openSourceSettings(.live) } label: { Image(systemName: "plus") }
                 .accessibilityLabel(L10n.text("Add Live Playlist"))
                 .accessibilityIdentifier("live.addPlaylist")
             if !store.allLiveSources.isEmpty {

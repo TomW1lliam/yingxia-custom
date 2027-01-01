@@ -116,6 +116,30 @@ struct DoubanSubjectEditor: View {
     #endif
 }
 
+/// A verified Douban match can supply text metadata even when TMDB details are unavailable.
+struct DoubanMetadataFallback: View {
+    let match: DoubanRating.Match
+    var body: some View {
+        if match.year != nil || match.directors?.isEmpty == false || match.actors?.isEmpty == false {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L10n.text("Douban")).font(.headline)
+                if let year = match.year { row(L10n.text("Year"), String(year)) }
+                if let names = match.directors, !names.isEmpty { row(L10n.text("Director"), names.joined(separator: " · ")) }
+                if let names = match.actors, !names.isEmpty { row(L10n.text("Cast"), names.joined(separator: " · ")) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("metadata.doubanFallback")
+        }
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct CatalogRatingTitle: Hashable, Sendable {
     let id: Int
     let type: TMDBMatch.MediaType

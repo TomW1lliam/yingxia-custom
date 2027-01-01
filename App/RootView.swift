@@ -356,6 +356,9 @@ struct RootView: View {
                     }
                     store.section = .home
                 } : nil)
+                .environment(\.openSourceSettings, PhoneTabs.usesGroupedIPad && tabs.contains(.more) ? RouteOpener { route in
+                    openSourceSettings(route)
+                } : nil)
             #endif
             #endif
         }
@@ -816,6 +819,30 @@ struct RootView: View {
     }
 
     #if os(iOS)
+    /// Source addition belongs to Settings, not the Watch or Discover navigation stack.
+    private func openSourceSettings(_ route: Route) {
+        let wasMore = store.section == .more
+        moreReturnsTo = nil
+        store.section = .more
+        if moreShown && !wasMore {
+            Task { @MainActor in
+                guard store.section == .more else { return }
+                presentSourceSettings(route)
+            }
+        } else {
+            presentSourceSettings(route)
+        }
+    }
+
+    private func presentSourceSettings(_ route: Route) {
+        moreSection = .sites
+        var path = NavigationPath()
+        path.append(AppSection.settings)
+        path.append(AppSection.sites)
+        path.append(route)
+        moreStack.path = path
+    }
+
     /// The shortcuts whose destination shows. One the viewer switched off in Hide or Show Sections still shows:
     /// hiding a section takes it out of the tab bar and More, but a long-press shortcut picked for it is the
     /// viewer's own way back in (#10363). One the app itself keeps out (automaticHiddenSections: nothing to
@@ -972,6 +999,31 @@ extension EnvironmentValues {
         } else {
             store.section = section
         }
+    }
+}
+
+/// Opens the correct add form, with the matching management page beneath it.
+@MainActor struct SourceSettingsOpener: DynamicProperty {
+    enum Kind { case subscription, live }
+    @Environment(Store.self) private var store
+    @Environment(\.openRoute) private var openRoute
+    #if os(iOS)
+    @Environment(\.openSourceSettings) private var openSettings
+    #endif
+
+    func callAsFunction(_ kind: Kind) {
+        #if os(iOS)
+        let route: Route
+        switch kind {
+        case .subscription: route = Route { AnyView(SourcesLibraryView(page: .subscriptions, adds: true)) }
+        case .live: route = Route { AnyView(LiveSourcesEditor(presented: false, adds: true)) }
+        }
+        if let openSettings { openSettings(route) }
+        else if let openRoute { openRoute(route) }
+        else { store.section = .settings }
+        #else
+        store.section = .settings
+        #endif
     }
 }
 
@@ -1678,6 +1730,7 @@ extension EnvironmentValues {
     @Entry var openRoute: RouteOpener? = nil
     #if os(iOS)
     @Entry var openWatchResume: RouteOpener? = nil
+    @Entry var openSourceSettings: RouteOpener? = nil
     #endif
     /// The pushed page's route (`Route.id`), for a page to find again what it had loaded when it is built anew.
     @Entry var routePage: UUID? = nil

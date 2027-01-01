@@ -6,6 +6,7 @@ import AVKit
 /// Available actions use Yingxia's source search and system share sheet.
 struct DiscoverDetailView: View {
     @Environment(Store.self) private var store
+    private var openSourceSettings = SourceSettingsOpener()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var appColorScheme
     let item: TMDBCatalog.Item
@@ -14,6 +15,9 @@ struct DiscoverDetailView: View {
     var doubanItem: DoubanCatalog.Item? = nil
     @State private var model = DiscoverDetailModel()
     @State private var doubanScore: DoubanRating.Score?
+    @State private var catalogDouban: DoubanRating.Match?
+    @State private var seasonDouban: (title: CatalogRatingTitle, match: DoubanRating.Match)?
+    @State private var exactDouban: DoubanRating.Match?
     @State private var seasonRating: (title: CatalogRatingTitle, score: DoubanRating.Score)?
     @State private var manualDouban: (key: String, match: DoubanRating.Match)?
     @State private var editingDouban = false
@@ -133,7 +137,19 @@ struct DiscoverDetailView: View {
     /// opened from. It only stands in while the title has no cover of its own (`existingCover`).
     private var doubanPoster: URL? {
         if let manualDouban, manualDouban.key == doubanChoiceKey { return manualDouban.match.poster }
-        return usesDoubanItem ? doubanItem?.cover : nil
+        return (usesDoubanItem ? doubanItem?.cover : nil) ?? fallbackDouban?.poster
+    }
+
+    private var fallbackDouban: DoubanRating.Match? {
+        if let manualDouban, manualDouban.key == doubanChoiceKey { return manualDouban.match }
+        if DoubanRating.chosenSubject(for: doubanChoiceKey) != nil { return nil }
+        if usesDoubanItem, let exactDouban, exactDouban.id == doubanItem?.id { return exactDouban }
+        // A series-level match must not be shown as the selected season's metadata.
+        if let title = seasonRatingTitle, let number = title.season {
+            if let seasonDouban, seasonDouban.title == title { return seasonDouban.match }
+            return catalogDouban?.season == number ? catalogDouban : nil
+        }
+        return catalogDouban
     }
 
     /// The cover the page already has, from TMDB or the card it opened from; Douban's never replaces it.
@@ -232,14 +248,28 @@ struct DiscoverDetailView: View {
         .task(id: item.key) {
             guard doubanItem == nil else { return }
             doubanScore = nil
+            catalogDouban = DoubanRating.cachedMatch(tmdbID: item.id, mediaType: item.mediaType)
             let score = await CatalogRatingTitle(item).doubanScore()
-            if !Task.isCancelled { doubanScore = score }
+            if !Task.isCancelled {
+                doubanScore = score
+                catalogDouban = DoubanRating.cachedMatch(tmdbID: item.id, mediaType: item.mediaType) ?? catalogDouban
+            }
+        }
+        .task(id: model.failed ? doubanItem?.id : nil) {
+            // A Douban catalog item already has a verified identity. No speculative title matching.
+            guard model.failed, let id = doubanItem?.id, let match = try? await DoubanRating.subject(id),
+                  !Task.isCancelled else { return }
+            exactDouban = match
         }
         .task(id: selectedRatingTitle) {
             guard !usesDoubanItem, DoubanRating.chosenSubject(for: choiceKey) == nil,
                   let title = selectedRatingTitle else { return }
             let score = await title.doubanScore()
-            if !Task.isCancelled { seasonRating = score.map { (title, $0) } }
+            if !Task.isCancelled {
+                seasonRating = score.map { (title, $0) }
+                let match = DoubanRating.cachedMatch(tmdbID: title.id, mediaType: title.type, season: title.season, year: title.year)
+                seasonDouban = match.map { (title, $0) }
+            }
         }
         .task(id: choiceKey) {
             guard let id = DoubanRating.chosenSubject(for: choiceKey) else { return }
@@ -253,8 +283,8 @@ struct DiscoverDetailView: View {
         // Matched to Douban and still coverless: Douban's cover stands in (#10806). The match already
         // fetched the subject for its score, so this asks Douban nothing more; a cover of the title's own
         // arriving later paints over it (`paintCover`), and one already there is never replaced.
-        .task(id: doubanPoster) {
-            guard existingCover == nil, let doubanPoster else { return }
+        .task(id: "\(doubanPoster?.absoluteString ?? "")|\(model.failed)") {
+            guard (existingCover == nil || model.failed), let doubanPoster else { return }
             await model.paintFallback(doubanPoster)
         }
         .onChange(of: details?.id) { _, _ in
@@ -421,6 +451,8 @@ struct DiscoverDetailView: View {
                             if let recommendations = details.recommendations, !recommendations.isEmpty { related(recommendations) }
                             Link(destination: details.link) { Label(L10n.text("View on TMDB"), systemImage: "arrow.up.right.square") }
                                 .font(.footnote).frame(maxWidth: .infinity).padding(.vertical, 15)
+                        } else if let fallbackDouban {
+                            DoubanMetadataFallback(match: fallbackDouban).padding(.horizontal, 20)
                         }
                     }.padding(.bottom, 40)
                 }
@@ -688,6 +720,8 @@ struct DiscoverDetailView: View {
         if let details {
             values += [countries(details), details.genres.prefix(2).joined(separator: " / ")]
             if let runtime = details.runtime, runtime > 0 { values.append("\(Int(runtime)) " + L10n.text("min")) }
+        } else if usesDoubanItem, let subtitle = doubanItem?.subtitle, !subtitle.isEmpty {
+            return subtitle
         } else { values.append(item.genreNames) }
         return values.filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -761,7 +795,7 @@ struct DiscoverDetailView: View {
     private var searchButton: some View {
         Button {
             episode = nil
-            if store.subscription == nil { store.section = .settings }
+            if store.subscription == nil { openSourceSettings(.subscription) }
             else if searchesHere { startSources(manual: true) }
             else { store.searchVideos(searchName) }
         } label: {
@@ -2583,7 +2617,7 @@ extension DiscoverDetailView {
 
     private func tvFindSources() {
         episode = nil
-        if store.subscription == nil { store.section = .settings }
+        if store.subscription == nil { openSourceSettings(.subscription) }
         else if searchesHere { startSources(manual: true) }
         else { store.searchVideos(searchName) }
     }

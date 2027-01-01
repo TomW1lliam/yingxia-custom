@@ -27,6 +27,20 @@ import Testing
         #expect(rows == 300)
     }
 
+    @Test func unratedMatchRetainsVerifiedFallbackMetadataAndOlderCacheDecodes() throws {
+        let json = #"{"title":"Example","type":"movie","year":"2026","directors":[{"name":"Director"}],"actors":[{"name":"Actor"}],"rating":{"count":1,"value":9.9}}"#
+        let subject = try JSONDecoder().decode(DoubanRating.Subject.self, from: Data(json.utf8))
+        let match = try #require(subject.match(id: "12345"))
+        #expect(match.score == nil)
+        #expect(match.year == 2026)
+        #expect(match.directors == ["Director"])
+        #expect(match.actors == ["Actor"])
+        let restored = try JSONDecoder().decode(DoubanRating.Match.self, from: JSONEncoder().encode(match))
+        #expect(restored == match)
+        let older = try JSONDecoder().decode(DoubanRating.Match.self, from: Data(#"{"id":"12345","title":"Example","mediaType":"movie"}"#.utf8))
+        #expect(older.directors == nil && older.actors == nil && older.year == nil)
+    }
+
     @Test func readsTheIDWikidataGives() {
         let json = #"{"head":{"vars":["d"]},"results":{"bindings":[{"d":{"type":"literal","value":"1889243"}}]}}"#
         #expect(DoubanRating.parseID(Data(json.utf8)) == "1889243")

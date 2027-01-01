@@ -1,6 +1,7 @@
 import SwiftUI
 import Accelerate
 import CoreImage
+import CryptoKit
 import ImageIO
 import TVCore
 
@@ -10,6 +11,7 @@ struct DiscoverTint: Equatable, Sendable {
     let green: Double
     let blue: Double
     var color: Color { Color(red: red, green: green, blue: blue) }
+    var isDark: Bool { red * 0.2126 + green * 0.7152 + blue * 0.0722 < 0.58 }
 }
 
 /// A bounded, off-main-thread paint pass. The bottom of a cover gradually loses detail and
@@ -42,13 +44,15 @@ actor DiscoverPainter {
 
     /// Only the colour `paint` would give, for a card or a page that shows no painted cover: nothing is blurred, and the
     /// pixels go once they are read.
-    func tint(_ source: URL) async -> DiscoverTint? {
-        let key = source.absoluteString
+    func tint(_ source: URL, headers: [String: String] = [:]) async -> DiscoverTint? {
+        let headerMaterial = headers.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: "\n")
+        let digest = SHA256.hash(data: Data(headerMaterial.utf8)).map { String(format: "%02x", $0) }.joined()
+        let key = source.absoluteString + "|" + digest
         if let tint = tints[key] { return tint }
         if let task = pendingTints[key] { return await task.value }
         let task = Task { () -> DiscoverTint? in
             for url in [Self.rendition(source), source] {
-                if let (image, file) = await Self.decode(url, headers: [:]) {
+                if let (image, file) = await Self.decode(url, headers: headers) {
                     file.keep()
                     let rgb = palette(image)
                     return DiscoverTint(red: rgb.0, green: rgb.1, blue: rgb.2)

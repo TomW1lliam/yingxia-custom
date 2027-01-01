@@ -4,6 +4,7 @@ import TVCore
 
 struct SitesView: View {
     @Environment(Store.self) private var store
+    private var openSourceSettings = SourceSettingsOpener()
     @Environment(\.dismiss) private var dismiss
     /// Choosing a source for something else (Watch Now's recommendations): only `pickable` sources are listed, the
     /// `picked` one is checked, and Select hands the source back and returns instead of opening it.
@@ -86,7 +87,6 @@ struct SitesView: View {
     @State private var pickedShown = false
     /// `SearchSourcesEditor`, beside the hidden sources (#1552).
     @State private var choosingSearched = false
-    @State private var addingSubscription = false
     /// A group of the viewer's own being named (#3670).
     @State private var namingFolder: SourceFolderNaming?
     @State private var addingToFolder: SourceFolder?
@@ -328,9 +328,6 @@ struct SitesView: View {
                 #if !os(tvOS)
                 .sheet(item: $addingToFolder) { SourceFolderPicker(folder: $0) }
                 #endif
-                #if os(iOS)
-                .sheet(isPresented: $addingSubscription) { AddSubscriptionSheet() }
-                #endif
                 #if !os(tvOS)
                 .confirmationDialog(L10n.text("Add to Group"), isPresented: $choosingGroupForSelected, titleVisibility: .visible) {
                     ForEach(store.sourceFolders.folders) { folder in
@@ -429,7 +426,7 @@ struct SitesView: View {
                     // Short titles: iPadOS draws this menu at a fixed width and wrapped "Hide or Show Sources" onto two lines.
                     Menu {
                         #if os(iOS)
-                        Button { addingSubscription = true } label: { Label(L10n.text("Add Subscription"), menuIcon: "plus") }
+                        Button { openSourceSettings(.subscription) } label: { Label(L10n.text("Add Subscription"), menuIcon: "plus") }
                             .accessibilityIdentifier("sources.edit.add")
                         #endif
                         Button { choosingHidden = true } label: { Label(L10n.text("Hidden Sources"), menuIcon: "eye.slash") }
@@ -4614,6 +4611,7 @@ struct VideoDetailView: View {
     /// TMDB's details for the video (TMDBViews.swift). The page shows the source's own until they are in, then fades them in.
     @State private var tmdb = TMDBLookup()
     @State private var sourceDouban: DoubanRating.Match?
+    @State private var sourceDoubanKey: String?
     @State private var editingDouban = false
     /// Every line the source lists, in order.
     private var allFlags: [String] {
@@ -4782,13 +4780,19 @@ struct VideoDetailView: View {
         }
         .onDisappear { requestTask?.cancel() }
         .task(id: detail?.id) { await startTMDB() }
-        .task(id: "\(detail?.id ?? "")|\(searchesDouban)") {
-            guard let detail else { return }
+        .task(id: "\(doubanKey)|\(detail?.id ?? "")|\(searchesDouban)") {
+            guard !Task.isCancelled else { return }
             let key = doubanKey
+            if sourceDoubanKey != key { sourceDouban = nil; sourceDoubanKey = key }
+            guard let detail else { return }
             let choice = DoubanRating.chosenSubject(for: key)
-            let match = try? await DoubanRating.sourceMatch(detail, listVideo: video, key: key, searches: searchesDouban)
-            if !Task.isCancelled, DoubanRating.chosenSubject(for: key) == choice {
-                sourceDouban = match
+            do {
+                let match = try await DoubanRating.sourceMatch(detail, listVideo: video, key: key, searches: searchesDouban)
+                if !Task.isCancelled, DoubanRating.chosenSubject(for: key) == choice, let match {
+                    sourceDouban = match
+                }
+            } catch {
+                // Temporary network/rate-limit errors must not erase a verified match already on screen.
             }
         }
         #if !os(tvOS)
@@ -5359,6 +5363,7 @@ struct VideoDetailView: View {
     private var doubanEditor: some View {
         DoubanSubjectEditor(current: DoubanRating.chosenSubject(for: doubanKey) ?? sourceDouban?.id) { match in
             DoubanRating.choose(match, for: doubanKey)
+            sourceDoubanKey = doubanKey
             sourceDouban = match
         }
     }
@@ -5371,7 +5376,7 @@ struct VideoDetailView: View {
     }
     /// TMDB's facts (year, genres, length); the scores show beside them as badges (`ratingValues`).
     private var ratingFacts: String {
-        tmdb.details?.facts ?? ""
+        tmdb.details?.facts ?? (detail?.year == nil && video.year == nil ? sourceDouban?.year.map(String.init) ?? "" : "")
     }
     private var ratingValues: [RatingValue] {
         tmdb.details?.ratingValues(douban: doubanRating) ?? doubanRating.map { [RatingValue.douban($0)] } ?? []
@@ -5409,6 +5414,8 @@ struct VideoDetailView: View {
                 TMDBFooter(lookup: tmdb, title: currentVideo().name)
             }
             .transition(.opacity.combined(with: .move(edge: .bottom)))
+        } else if let sourceDouban {
+            DoubanMetadataFallback(match: sourceDouban)
         }
     }
     private var bannerHeight: CGFloat {
@@ -5498,7 +5505,11 @@ struct VideoDetailView: View {
     /// The details, with the list's poster when the details came without one.
     /// The details, under the ID the page was opened with: it is what History and Continue ask the source for again,
     /// and a source's details can carry another ID that asks for something else (#6032).
-    private func currentVideo() -> Video { (detail ?? video).opened(as: video.id).keepingPoster(video.poster, headers: video.posterHeaders) }
+    private func currentVideo() -> Video {
+        (detail ?? video).opened(as: video.id)
+            .keepingPoster(video.poster, headers: video.posterHeaders)
+            .keepingPoster(sourceDouban?.poster)
+    }
 
     private func videoFavorite() -> FavoriteItem {
         .video(FavoriteVideo(origin: client.origin, site: client.site, video: currentVideo()))
@@ -6565,7 +6576,7 @@ struct VideoDetailView: View {
         let starting = (detail == nil && error == nil) || busy || loadingEpisode != nil || store.resumingHistoryID != nil || watchChannel != nil
         let playable = watchHistory != nil || (activeEpisodes.first ?? detail?.episodes.first) != nil
         // The list's poster when there was one, so the picture doesn't change once the details arrive.
-        let poster = video.poster != nil ? video : detail ?? video
+        let poster = (video.poster != nil ? video : detail ?? video).keepingPoster(sourceDouban?.poster)
         return WatchCoverBackdrop(poster: poster.poster, headers: poster.posterHeaders, loading: starting, clear: !starting) { coverStatus($0) }
             .contentShape(Rectangle())
             .overlay {

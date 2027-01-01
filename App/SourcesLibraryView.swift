@@ -269,7 +269,9 @@ struct SourcesLibraryView: View {
     /// a live plugin) pushed underneath it.
     private let page: SourcesPage?
 
-    init(page: SourcesPage? = nil) { self.page = page }
+    private let adds: Bool
+    @State private var offeredAdd = false
+    init(page: SourcesPage? = nil, adds: Bool = false) { self.page = page; self.adds = adds }
 
     private var filter: LibraryFilter {
         let chosen = LibraryFilter(rawValue: filterKey) ?? .all
@@ -468,6 +470,11 @@ struct SourcesLibraryView: View {
         #endif
         .navigationDestination(item: $pushed) { $0.build() }
         .onAppear(perform: reload)
+        .task {
+            guard adds, !offeredAdd else { return }
+            offeredAdd = true
+            openAdd()
+        }
         .onChange(of: store.section) { _, section in if section == .sites { reload() } }
         #if DEBUG
         // `-qaAddSource 1` opens Add a Source for screenshots; `-qaSourcesFilter <kind>` picks a chip.

@@ -235,7 +235,7 @@ private struct HeroTintSettingRow: View {
     var body: some View {
         Toggle(isOn: $usesPosterTint) {
             FormLabel(symbol: "swatchpalette.fill", tint: .purple, title: L10n.text("Cover-Tinted Backgrounds"),
-                      subtitle: L10n.text("Let the featured cover color the background of Discover and Watch Now. Turn off to use the app's color theme."))
+                      subtitle: AppSection.home.title)
         }
         .settingsSwitch()
         .accessibilityIdentifier("settings.heroTint")
@@ -1388,6 +1388,7 @@ struct FormSettingsView: View {
     @StoredSetting(CloudSync.enabledKey) private var syncsWithICloud = true
     @StoredSetting(AgentSettings.enabledKey) private var assistantOn = false
     private var openSection = SectionOpener()
+    private var openSourceSettings = SourceSettingsOpener()
     #if os(iOS)
     @Environment(\.openRoute) private var openRoute
     @Environment(\.openURL) private var openURL
@@ -2771,6 +2772,9 @@ private extension FormSettingsView {
     func jump(to target: SettingsSearchTarget) {
         searching = false
         searchQuery = ""
+        #if os(iOS)
+        if target == .addSubscription { openSourceSettings(.subscription); return }
+        #endif
         if target.inSourcesTab {
             openSection(.sites)
             return
@@ -2941,7 +2945,7 @@ private extension FormSettingsView {
             keywords: ["home", "hero", "poster", "hide", "watch now", "主页", "大海报", "首页", "现在观看"])
         #if !os(tvOS)
         add(.heroTint, title: L10n.text("Cover-Tinted Backgrounds"), section: secGeneral,
-            keywords: ["cover", "poster", "background", "tint", "discover", "watch now", "appearance", "沉浸色", "封面", "背景", "发现", "现在观看"])
+            keywords: ["cover", "poster", "background", "tint", "watch now", "appearance", "沉浸色", "封面", "背景", "观看", "现在观看"])
         #endif
         add(.iconStyle, title: L10n.text("Icon Style"), section: secGeneral, subtitle: IconStyle.current.title,
             keywords: ["icon", "icons", "kubai", "symbols", "sf symbols", "图标", "图标样式", "圖示", "アイコン", "아이콘"])

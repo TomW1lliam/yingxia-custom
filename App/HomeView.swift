@@ -44,13 +44,13 @@ struct UnifiedWatchPage: View {
     @StoredSetting(HomeHeroPosterPreference.key) private var showsHomeHeroPoster = HomeHeroPosterPreference.standard
     @StoredSetting(HeroTintPreference.key) private var usesPosterTint = HeroTintPreference.standard
     @State private var hero = WatchNowHeroState()
+    @State private var tint: DiscoverTint?
     private var featured: PlaybackHistoryEntry? {
-        guard UIDevice.current.userInterfaceIdiom == .pad, store.watchPage == .home,
-              store.watchNowLayout.shows(HomeSection.continueWatching.rawValue) else { return nil }
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return nil }
         return store.continueWatching.first
     }
     private var paint: DiscoverPaint? { featured.flatMap { hero.paints[$0.id] } }
-    private var tintPaint: DiscoverPaint? { usesPosterTint ? paint : nil }
+    private var tintPaint: DiscoverTint? { usesPosterTint ? tint : nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -68,13 +68,7 @@ struct UnifiedWatchPage: View {
         }
         .background {
             if let tintPaint {
-                GeometryReader { proxy in
-                    DiscoverBackdrop(paint: tintPaint, width: proxy.size.width,
-                                     heroHeight: min(340, max(220, proxy.size.width * 0.25)),
-                                     scrollY: 0, trailer: nil, playsTrailer: false)
-                }
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+                tintPaint.color.ignoresSafeArea().allowsHitTesting(false)
             } else {
                 Backdrop()
             }
@@ -83,13 +77,30 @@ struct UnifiedWatchPage: View {
         .barsColorScheme(tintPaint.map { $0.isDark ? .dark : .light })
         .toolbarBackground(.hidden, for: .navigationBar)
         .modifier(UnifiedWatchScrollEdge())
-        .task(id: "\(featured?.id ?? "")|\(showsHomeHeroPoster)|\(usesPosterTint)") {
-            guard showsHomeHeroPoster || usesPosterTint, let featured else {
+        .task(id: "\(featured?.id ?? "")|\(showsHomeHeroPoster)|\(store.watchNowLayout.shows(HomeSection.continueWatching.rawValue))") {
+            guard showsHomeHeroPoster, store.watchNowLayout.shows(HomeSection.continueWatching.rawValue), let featured else {
                 hero = WatchNowHeroState()
                 return
             }
             hero = WatchNowHeroState()
             await hero.load([featured], wide: true, enrich: showsHomeHeroPoster)
+        }
+        .task(id: "\(featured?.id ?? "")|\(featured?.context.poster?.absoluteString ?? "")|\(usesPosterTint)") {
+            guard !Task.isCancelled else { return }
+            tint = nil
+            guard usesPosterTint, let featured else { return }
+            let context = featured.context
+            // The actual cover's colour, not its blurred image. No new metadata request for this setting.
+            if let poster = context.poster,
+               let result = await DiscoverPainter.shared.tint(poster, headers: context.posterHeaders ?? [:]) {
+                if !Task.isCancelled { tint = result }
+                return
+            }
+            let known = await WatchNowHeroState.knownDetails(context, cacheOnly: true)
+            if let poster = known?.heroPoster ?? known?.poster ?? known?.backdrop,
+               let result = await DiscoverPainter.shared.tint(poster), !Task.isCancelled {
+                tint = result
+            }
         }
         .accessibilityIdentifier("watch.unified")
     }
@@ -124,6 +135,7 @@ struct HomeView: View {
     #endif
     @Environment(Store.self) private var store
     private var openSection = SectionOpener()
+    private var openSourceSettings = SourceSettingsOpener()
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @StoredSetting(HomeHeroPosterPreference.key) private var showsHomeHeroPoster = HomeHeroPosterPreference.standard
@@ -227,9 +239,7 @@ struct HomeView: View {
         #if os(iOS)
         .background(alignment: .top) {
             if tablet, !embeddedInWatch, usesPosterTint, let paint = tabletPaint {
-                LinearGradient(colors: [paint.color.opacity(0.28), paint.color.opacity(0.08), .clear],
-                               startPoint: .top, endPoint: .bottom)
-                    .frame(height: 440).allowsHitTesting(false).accessibilityHidden(true)
+                paint.color.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
             }
         }
         .task(id: "\(tabletFeatured?.id ?? "")|\(showsHomeHeroPoster)|\(usesPosterTint)") {
@@ -493,7 +503,7 @@ struct HomeView: View {
         #if os(tvOS)
         .focused($primaryFocused)
         #endif
-        Button { store.section = .settings } label: {
+        Button { openSourceSettings(.subscription) } label: {
             Label(L10n.text("Add Subscription"), systemImage: "plus.circle.fill").lineLimit(1)
         }
         .controlButton().disabled(store.importing)

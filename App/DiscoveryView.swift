@@ -204,6 +204,7 @@ struct SearchPoster: Identifiable, Sendable {
 
 struct GlobalSearchView: View {
     @Environment(Store.self) private var store
+    private var openSourceSettings = SourceSettingsOpener()
     /// The sections the phone's tab bar leaves to More (`RootView`): when Search itself is one of them, this
     /// page is pushed onto More's stack and the stack's own back button returns (#5877).
     @Environment(\.sectionsInMore) private var sectionsInMore
@@ -902,7 +903,7 @@ struct GlobalSearchView: View {
                     }
                 } else {
                     EmptyResults(symbol: "magnifyingglass", title: L10n.text("No Sources Yet"), message: L10n.text("Add a TVBox subscription in Settings."),
-                                 action: L10n.text("Settings"), actionSymbol: "gearshape") { store.section = .settings }
+                                 action: L10n.text("Add Subscription"), actionSymbol: "plus") { openSourceSettings(.subscription) }
                 }
             }
             #if os(iOS)

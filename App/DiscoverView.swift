@@ -336,11 +336,8 @@ enum DiscoverPreload {
 struct DiscoverView: View {
     @Environment(Store.self) private var store
     @Environment(\.colorScheme) private var systemScheme
-    #if !os(tvOS)
-    @StoredSetting(HeroTintPreference.key) private var usesPosterTint = HeroTintPreference.standard
-    #else
+    // Discover always uses its own immersive cover styling; Watch's setting is independent.
     private let usesPosterTint = true
-    #endif
     @State private var model = DiscoverModel.shared
     @State private var seriesCalendars = DiscoverSeriesCalendars.shared
     @StoredSetting(TMDBCalendar.Region.preferenceKey, store: Profiles.shared.currentDefaults) private var seriesRegion = TMDBCalendar.Region.all

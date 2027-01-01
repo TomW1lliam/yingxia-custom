@@ -1,4 +1,4 @@
-"""Portable structural guards for the 1.8.71–1.8.72 iPad custom changes.
+"""Portable structural guards for the 1.8.71–1.8.73 iPad custom changes.
 The actual Swift/SDK compile and device IPA verification stay in the workflow.
 """
 import pathlib
@@ -29,7 +29,8 @@ class CustomIPad171(unittest.TestCase):
     def test_172_watch_canvas_and_quiet_refresh(self):
         home = self.read("App/HomeView.swift")
         unified = home.split("struct UnifiedWatchPage: View", 1)[1].split("struct HomeView: View", 1)[0]
-        self.assertIn("DiscoverBackdrop(paint: tintPaint", unified)
+        self.assertIn("tintPaint.color.ignoresSafeArea()", unified)
+        self.assertNotIn("DiscoverBackdrop(", unified)
         self.assertIn("sharedTabletPaint: paint", unified)
         self.assertIn("Backdrop()", unified)
         self.assertNotIn(".background(.regularMaterial)", unified)
@@ -37,6 +38,27 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("if !groupedWatch, model.busy, let site", search)
         self.assertEqual(search.count("if !groupedWatch"), 3)
         self.assertIn("plainWatchStyle: groupedWatch", search)
+
+    def test_173_unified_tint_source_routes_and_metadata_fallback(self):
+        home = self.read("App/HomeView.swift").split("struct UnifiedWatchPage: View", 1)[1].split("struct HomeView: View", 1)[0]
+        self.assertNotIn("store.watchPage == .home", home.split("private var featured", 1)[1].split("var body", 1)[0])
+        self.assertIn("DiscoverPainter.shared.tint(poster, headers:", home)
+        self.assertIn("cacheOnly: true", home)
+        live = self.read("App/LiveView.swift").split("struct LiveView: View", 1)[1].split("struct LiveSourcesEditor: View", 1)[0]
+        self.assertIn("if !embeddedInWatch { Backdrop() }", live)
+        self.assertIn("openSourceSettings(.live)", live)
+        discover = self.read("App/DiscoverView.swift")
+        self.assertNotIn("@StoredSetting(HeroTintPreference.key)", discover)
+        root = self.read("App/RootView.swift")
+        for step in ("path.append(AppSection.settings)", "path.append(AppSection.sites)", "path.append(route)", "SourcesLibraryView(page: .subscriptions, adds: true)", "LiveSourcesEditor(presented: false, adds: true)"):
+            self.assertIn(step, root)
+        self.assertIn("guard adds, !offeredAdd", self.read("App/SourcesLibraryView.swift"))
+        douban = self.read("Sources/TVCore/DoubanRating.swift")
+        self.assertIn("public static func cachedMatch(", douban)
+        self.assertIn("Cache.write(match == nil ? missKey : key", douban)
+        self.assertIn("if let cached = Cache.read(key) { return cached.score }", douban)
+        self.assertIn("DoubanMetadataFallback(match: sourceDouban)", self.read("App/SitesView.swift"))
+        self.assertIn("DoubanMetadataFallback(match: fallbackDouban)", self.read("App/DiscoverDetailView.swift"))
 
     def test_172_resume_and_episode_sort(self):
         detail = self.read("App/SitesView.swift")
@@ -283,6 +305,8 @@ precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mk
     def test_stability_changed_swift_parses(self):
         paths = [
             "App/HomeView.swift", "App/PlaybackHistoryView.swift", "App/SitesView.swift",
+            "App/RootView.swift", "App/LiveView.swift", "App/SettingsView.swift", "App/SourcesLibraryView.swift",
+            "App/DiscoverArtwork.swift", "Sources/TVCore/DoubanRating.swift", "Tests/TVCoreTests/DoubanRatingTests.swift",
             "App/Store.swift", "App/TMDBViews.swift", "App/WatchNowPhone.swift",
             "App/DiscoveryView.swift", "App/DiscoverView.swift", "App/DiscoverDetailView.swift", "App/WatchNowTV.swift",
             "Sources/TVCore/TMDBCatalog.swift", "Sources/TVCore/TransientRetry.swift", "Tests/TVCoreTests/TransientRetryTests.swift",
@@ -301,11 +325,11 @@ precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mk
     def test_version_and_preflight(self):
         project = self.read("project.yml")
         flow = self.read(".github/workflows/custom-ipad.yml")
-        self.assertIn("MARKETING_VERSION: '1.8.72'", project)
-        self.assertIn("CURRENT_PROJECT_VERSION: '111'", project)
+        self.assertIn("MARKETING_VERSION: '1.8.73'", project)
+        self.assertIn("CURRENT_PROJECT_VERSION: '112'", project)
         self.assertIn("test_custom_ipad_171.py", flow)
         self.assertIn("needs: preflight", flow)
-        self.assertIn("1.8.72 (111)", flow)
+        self.assertIn("1.8.73 (112)", flow)
         self.assertIn("review/ipad-1.8.70", flow)
 
 if __name__ == "__main__":

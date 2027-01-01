@@ -13,6 +13,10 @@ public enum DoubanRating {
         /// with no cover of its own shows this once it is matched to Douban. Nil in matches cached before
         /// this was read, and when the answer carries no usable picture.
         public var poster: URL? = nil
+        // Optional for compatibility with existing cached matches.
+        public var year: Int? = nil
+        public var directors: [String]? = nil
+        public var actors: [String]? = nil
     }
 
     /// The cover to show: the title's own, else the matched Douban subject's (#10806). A cover that is
@@ -151,6 +155,18 @@ public enum DoubanRating {
         return Cache.read("\(mediaType.rawValue)-\(tmdbID)")?.score
     }
 
+    /// Cached verified match, including unrated titles. Never substitute a different season.
+    public static func cachedMatch(tmdbID: Int, mediaType: TMDBMatch.MediaType, season: Int? = nil, year: Int? = nil) -> Match? {
+        if let id = chosenSubject(for: catalogKey(tmdbID: tmdbID, mediaType: mediaType, season: season)) {
+            return Cache.read("subject-\(id)")?.match
+        }
+        if let season {
+            guard let year else { return nil }
+            return Cache.read("tv-\(tmdbID)-season-\(season)-\(year)")?.match
+        }
+        return Cache.read("\(mediaType.rawValue)-\(tmdbID)")?.match
+    }
+
     /// The Douban subject this device matched the title to, when one is cached: the viewer's own choice, else the
     /// lookup's match. A season's subject is its own (`seasonScore`), so TV shows pass their season and its year.
     public static func cachedSubjectID(tmdbID: Int, mediaType: TMDBMatch.MediaType, season: Int? = nil, year: Int? = nil) -> String? {
@@ -169,7 +185,7 @@ public enum DoubanRating {
             return (try? await subject(id, session: session))?.score
         }
         let key = "tv-\(tmdbID)-season-\(season)-\(year)"
-        if let cached = Cache.read(key)?.score { return cached }
+        if let cached = Cache.read(key) { return cached.score }
         let missKey = "search-\(key)-\(name)-\(originalName)"
         if Cache.read(missKey) != nil { return nil }
         do {
@@ -177,7 +193,7 @@ public enum DoubanRating {
                                               season: season, session: session)
             let score = match?.score
             try Task.checkCancellation()
-            Cache.write(score == nil ? missKey : key,
+            Cache.write(match == nil ? missKey : key,
                         Entry(score: score, date: Date(), lasts: (score == nil ? 1 : 2) * 86_400, match: match))
             return score
         } catch {
@@ -191,7 +207,7 @@ public enum DoubanRating {
             return (try? await subject(id, session: session))?.score
         }
         let key = "\(mediaType.rawValue)-\(tmdbID)"
-        if let cached = Cache.read(key)?.score { return cached }
+        if let cached = Cache.read(key) { return cached.score }
         let missKey = "search-\(key)-\(year ?? 0)-\(name)-\(originalName)"
         if Cache.read(missKey) != nil { return nil }
 
@@ -199,9 +215,10 @@ public enum DoubanRating {
         do {
             if let id = try await doubanID(tmdbID: tmdbID, mediaType: mediaType, session: session),
                let subject = try await fetchSubject(id: id, mediaType: mediaType, session: session),
-               let score = subject.score {
-                Cache.write(key, Entry(score: score, date: Date(), lasts: 2 * 86_400, match: subject.match(id: id)))
-                return score
+               let match = subject.match(id: id), match.mediaType == mediaType {
+                try Task.checkCancellation()
+                Cache.write(key, Entry(score: match.score, date: Date(), lasts: (match.score == nil ? 1 : 2) * 86_400, match: match))
+                return match.score
             }
         } catch {
             mappingFailed = true
@@ -214,8 +231,9 @@ public enum DoubanRating {
             let match = try await searchMatch(name: details?.name ?? name, originalName: details?.originalName ?? originalName, year: year,
                                               mediaType: mediaType, session: session)
             let score = match?.score
-            if let score {
-                Cache.write(key, Entry(score: score, date: Date(), lasts: 2 * 86_400, match: match))
+            try Task.checkCancellation()
+            if let match {
+                Cache.write(key, Entry(score: score, date: Date(), lasts: (score == nil ? 1 : 2) * 86_400, match: match))
             } else if !mappingFailed {
                 Cache.write(missKey, Entry(score: nil, date: Date(), lasts: 86_400))
             }
@@ -306,7 +324,10 @@ public enum DoubanRating {
             let season = type == .tv ? [title, original_title].compactMap { $0 }
                 .compactMap { DoubanRating.seasonTitle($0).season }.first : nil
             return Match(id: id, title: title, mediaType: type, season: season,
-                         score: score.map { Score(value: $0.value, count: $0.count, season: season) }, poster: poster)
+                         score: score.map { Score(value: $0.value, count: $0.count, season: season) }, poster: poster,
+                         year: year.flatMap(Int.init),
+                         directors: directors?.compactMap(\.name).filter { !$0.isEmpty },
+                         actors: actors?.compactMap(\.name).filter { !$0.isEmpty })
         }
 
         var firstSeason: Bool {
