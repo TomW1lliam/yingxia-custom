@@ -68,6 +68,32 @@ class CustomIPad171(unittest.TestCase):
         self.assertIn("scrollEdgeEffectHidden(true, for: .top)", search)
         self.assertNotIn("Button { remove(query) }", self.read("App/SearchHistoryTags.swift"))
 
+    def test_search_history_shared_component_callers(self):
+        # SearchHistoryTags is shared by both Search and Discover's search sheet.
+        # Validate every app call against the two-label initializer before allocating macOS.
+        import re
+        callers = set()
+        for path in (ROOT / "App").rglob("*.swift"):
+            source = path.read_text(encoding="utf-8")
+            for match in re.finditer(r"\bSearchHistoryTags\s*\(", source):
+                callers.add(path.relative_to(ROOT).as_posix())
+                start = match.end()
+                depth = 1
+                end = start
+                while end < len(source) and depth:
+                    if source[end] == "(":
+                        depth += 1
+                    elif source[end] == ")":
+                        depth -= 1
+                    end += 1
+                call = source[start:end - 1]
+                self.assertEqual(depth, 0, f"Unbalanced SearchHistoryTags call in {path}")
+                self.assertIn("queries:", call, str(path))
+                self.assertIn("search:", call, str(path))
+                self.assertNotRegex(call, r"\bremove\s*:", f"Obsolete SearchHistoryTags remove argument in {path}")
+        self.assertTrue({"App/DiscoveryView.swift", "App/DiscoverSearchView.swift"} <= callers)
+        self.assertNotIn("let remove:", self.read("App/SearchHistoryTags.swift"))
+
     def test_watch_header_and_scope(self):
         search = self.read("App/DiscoveryView.swift")
         header = search.split("private var watchRecommendationHeader", 1)[1].split("/// The source's picks", 1)[0]

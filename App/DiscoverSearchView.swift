@@ -238,7 +238,7 @@ struct DiscoverSearchView: View {
                 query = text
                 focused = false
                 model.remember(text)
-            }, remove: model.removeHistory)
+            })
             .padding(.horizontal, 16)
             #else
             ScrollView(.horizontal) {
