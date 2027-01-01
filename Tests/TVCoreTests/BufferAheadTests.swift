@@ -25,9 +25,23 @@ struct BufferAheadTests {
         // Apple TV's storage is tight: its cap is the lowest.
         #if os(tvOS)
         #expect(BufferAhead.diskCap < 1 << 30)
+        #elseif os(iOS)
+        #expect(BufferAhead.diskCap >= 512 << 20)
         #else
         #expect(BufferAhead.diskCap >= 2 << 30)
         #endif
+    }
+
+    /// The iOS default follows the room left (#11531): full 2 GB only with room to spare, smaller tiers as
+    /// the disk fills, and the middle tier when the volume can't be read.
+    @Test func standardCapFollowsFreeSpace() {
+        #expect(BufferAhead.standardDiskCap(freeSpace: nil) == Int64(1) << 30)
+        #expect(BufferAhead.standardDiskCap(freeSpace: Int64(64) << 30) == Int64(2) << 30)
+        #expect(BufferAhead.standardDiskCap(freeSpace: Int64(32) << 30) == Int64(2) << 30)
+        #expect(BufferAhead.standardDiskCap(freeSpace: Int64(20) << 30) == Int64(1) << 30)
+        #expect(BufferAhead.standardDiskCap(freeSpace: Int64(12) << 30) == Int64(1) << 30)
+        #expect(BufferAhead.standardDiskCap(freeSpace: Int64(4) << 30) == Int64(512) << 20)
+        #expect(BufferAhead.standardDiskCap(freeSpace: 0) == Int64(512) << 20)
     }
 
     /// The buffers share one cap and never take the disk's last gigabyte.

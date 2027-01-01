@@ -812,17 +812,46 @@ struct HistoryCard: View {
     }
 
     @ViewBuilder private var menu: some View {
-        if let details = detailsRoute {
-            Button(L10n.text("Show Details"), menuIcon: "info.circle") { openDetails?(details) }
+        #if os(tvOS)
+        HistoryEntryMenu(entry: entry, onContinueWatching: !details, removesFolded: removesFolded, allowsDetails: action == nil) {}
+        #else
+        HistoryEntryMenu(entry: entry, onContinueWatching: !details, removesFolded: removesFolded, allowsDetails: action == nil) {
+            changingSource = true
+        }
+        #endif
+    }
+
+}
+
+/// Both poster layouts expose the same actions. A child view reads the route environment installed by the page.
+struct HistoryEntryMenu: View {
+    @Environment(Store.self) private var store
+    @Environment(\.openHistoryDetails) private var openDetails
+    let entry: PlaybackHistoryEntry
+    let onContinueWatching: Bool
+    var removesFolded = true
+    var allowsDetails = true
+    let changeSource: () -> Void
+
+    var body: some View {
+        if allowsDetails, let openDetails, let route = store.historyDetailsRoute(entry) {
+            Button(L10n.text("Show Details"), menuIcon: "info.circle") { openDetails(route) }
         }
         #if !os(tvOS)
         if store.subscription != nil, !entry.context.videoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Button(L10n.text("Change Source"), menuIcon: "arrow.left.arrow.right") { changingSource = true }
+            Button(L10n.text("Change Source"), menuIcon: "arrow.left.arrow.right") { changeSource() }
         }
         #endif
         FavoriteMenuButton(item: entry.favoriteItem(), name: entry.context.videoName)
         WatchedMenuButtons(context: entry.context, wholeTitle: true)
-        Button(L10n.text("Remove from history"), menuIcon: "trash", role: .destructive) { withAnimation(ContinuousMotion.rows) { store.removeHistory([entry.id], folded: removesFolded) } }
+        if onContinueWatching {
+            Button(L10n.text("Remove from Continue Watching"), menuIcon: "minus.circle") {
+                withAnimation(ContinuousMotion.rows) { store.playbackHistory.leaveContinueWatching([entry.id]) }
+            }
+        }
+        Button(L10n.text("Remove from history"), menuIcon: "trash", role: .destructive) {
+            withAnimation(ContinuousMotion.rows) { store.removeHistory([entry.id], folded: removesFolded) }
+        }
     }
 }
 

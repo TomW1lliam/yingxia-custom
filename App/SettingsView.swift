@@ -5211,6 +5211,7 @@ struct DiagnosticsView: View {
     @State private var error: String?
     @State private var exportURL: URL?
     @State private var exporting = false
+    @State private var confirmsClear = false
     @State private var selected: LogEntry?
     private var filtered: [LogEntry] {
         entries.reversed().filter {
@@ -5260,6 +5261,12 @@ struct DiagnosticsView: View {
         .screenBackdrop()
         .screenTitle(L10n.text("Diagnostic Logs"))
         .sheet(item: $selected) { entry in DiagnosticDetail(entry: entry) }
+        .confirmationDialog(L10n.text("Clear Logs"), isPresented: $confirmsClear, titleVisibility: .visible) {
+            Button(L10n.text("Clear Logs"), role: .destructive) { clear() }
+            Button(L10n.text("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L10n.text("All diagnostic logs on this device are deleted. This cannot be undone."))
+        }
         .task {
             await refresh()
             while !Task.isCancelled {
@@ -5296,6 +5303,9 @@ struct DiagnosticsView: View {
                 #if !os(tvOS)
                 if let exportURL { ShareLink(item: exportURL) { Label(L10n.text("Share Logs"), menuIcon: "square.and.arrow.up") } }
                 #endif
+                Button(role: .destructive) { confirmsClear = true } label: {
+                    Label(L10n.text("Clear Logs"), menuIcon: "trash")
+                }
             } label: {
                 Label(L10n.text(exporting ? "Exporting Logs…" : "Log Files"), systemImage: "doc.text")
             }.controlButton()
@@ -5396,6 +5406,14 @@ struct DiagnosticsView: View {
                 #if os(macOS)
                 if let exportURL { NSWorkspace.shared.activateFileViewerSelecting([exportURL]) }
                 #endif
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+    private func clear() {
+        Task {
+            do {
+                try await Diagnostics.shared.clear()
+                exportURL = nil; entries = []; dropped = 0; error = nil; selected = nil
             } catch { self.error = error.localizedDescription }
         }
     }

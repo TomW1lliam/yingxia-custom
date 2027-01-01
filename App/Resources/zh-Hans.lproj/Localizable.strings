@@ -30,3 +30,9 @@
 "Play Podcast" = "播放播客";
 "Carries on with the podcast you were listening to, or plays the newest unplayed episode." = "继续播放上次听的播客；没有的话，播放最新一集未听的。";
 "No unplayed podcast episodes. Subscribe to a show in Music, Podcasts first." = "没有未听的播客单集。先在音乐的播客里订阅一个节目。";
+
+"Remove from Continue Watching" = "从继续观看中移除";
+
+"Clear Logs" = "清空日志";
+
+"All diagnostic logs on this device are deleted. This cannot be undone." = "将删除此设备上的所有诊断日志，此操作无法撤销。";

@@ -139,3 +139,9 @@ import Testing
     }
     #expect(!LocalCacheFiles.clears(home + "/Library/Caches/\(bundle)/Cache.db", bundleID: nil))
 }
+
+@Test func emptySummaryIsAllZeroesUntilMeasured() {
+    // The Local Cache page shows this before its off-main-thread measure lands (#11663).
+    let empty = MediaCache.Summary.empty
+    #expect(empty.bytes == 0 && empty.artwork == 0 && empty.danmaku == 0 && empty.lookups == 0 && empty.catalogs == 0)
+}
