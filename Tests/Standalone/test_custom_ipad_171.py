@@ -328,15 +328,15 @@ precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mk
     def test_version_and_preflight(self):
         flow = self.read(".github/workflows/custom-ipad.yml")
         build = self.read("Scripts/build-custom-ipad.sh")
-        self.assertIn("CUSTOM_MARKETING_VERSION: '1.8.77'", flow)
-        self.assertIn("CUSTOM_BUILD_NUMBER: '116'", flow)
+        self.assertIn("CUSTOM_MARKETING_VERSION: '1.8.78'", flow)
+        self.assertIn("CUSTOM_BUILD_NUMBER: '117'", flow)
         self.assertIn('MARKETING_VERSION=$CUSTOM_MARKETING_VERSION', build)
         self.assertIn('CURRENT_PROJECT_VERSION=$CUSTOM_BUILD_NUMBER', build)
         self.assertIn("Print :CFBundleShortVersionString", build)
         self.assertIn("Print :CFBundleVersion", build)
         self.assertIn("test_custom_ipad_171.py", flow)
         self.assertIn("needs: preflight", flow)
-        self.assertIn("1.8.77 (116)", flow)
+        self.assertIn("1.8.78 (117)", flow)
         self.assertIn("review/ipad-1.8.70", flow)
 
 if __name__ == "__main__":

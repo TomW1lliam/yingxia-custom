@@ -68,6 +68,25 @@ class CustomIPad175(unittest.TestCase):
             self.assertIn(required, root)
         self.assertIn(".tabViewStyle(.sidebarAdaptable)", root)
 
+    def test_primary_swipe_follows_drag_and_settles(self):
+        root = read("App/RootView.swift")
+        handler = root.split("@objc private func panned", 1)[1].split("\n    }", 1)[0]
+        self.assertIn("recognizer.state == .changed", handler)
+        self.assertIn("changed(delta.x, bounds.width)", handler)
+        self.assertIn("step(direction, bounds.width)", handler)
+        self.assertIn("} else { cancelled() }", handler)
+        self.assertIn("IPadPrimarySwipeOrder.dragOffset(x", root)
+        self.assertIn("IPadPrimarySwipeOrder.arrivalOffset(direction: delta", root)
+        self.assertIn("primarySwipePage = tabs[next]", root)
+        self.assertIn("primarySwipeOffset = arrival", root)
+        self.assertIn("tabPage(item).offset(x: primarySwipePage == item ? primarySwipeOffset : 0)", root)
+        self.assertIn("withAnimation(.easeOut(duration: 0.25)) { primarySwipeOffset = 0 }", root)
+        self.assertIn("guard primarySwipeToken == token else { return }", root)
+        self.assertIn("if let page = primarySwipePage, page != selected { resetPrimarySwipe() }", root)
+        self.assertIn("if phase != .active { resetPrimarySwipe() }", root)
+        self.assertIn("store.playing == nil, !primarySwipeSettling", root)
+        self.assertIn("if reducesPrimaryMotion", root)
+
     def test_immersive_ink_uses_contrast_not_default_grey(self):
         home = read("App/HomeView.swift")
         self.assertIn("WatchInkContrast(red:", home)
@@ -98,6 +117,16 @@ precondition(IPadPrimarySwipeOrder.step(x: -95, y: 10) == 1)
 precondition(IPadPrimarySwipeOrder.step(x: 95, y: 10) == -1)
 precondition(IPadPrimarySwipeOrder.step(x: 95, y: 85) == nil)
 precondition(IPadPrimarySwipeOrder.step(x: 40, y: 0) == nil)
+precondition(IPadPrimarySwipeOrder.dragOffset(-160, width: 800, hasNeighbour: true) == -160)
+precondition(IPadPrimarySwipeOrder.dragOffset(160, width: 800, hasNeighbour: true) == 160)
+precondition(IPadPrimarySwipeOrder.dragOffset(-1000, width: 800, hasNeighbour: true) == -800)
+precondition(abs(IPadPrimarySwipeOrder.dragOffset(160, width: 800, hasNeighbour: false) - 38.4) < 0.001)
+precondition(IPadPrimarySwipeOrder.dragOffset(1000, width: 800, hasNeighbour: false) == 96)
+precondition(IPadPrimarySwipeOrder.arrivalOffset(direction: 1, width: 800, dragged: -160) == 640)
+precondition(IPadPrimarySwipeOrder.arrivalOffset(direction: -1, width: 800, dragged: 160) == -640)
+precondition(IPadPrimarySwipeOrder.arrivalOffset(direction: 1, width: 800, dragged: 160) == 800)
+precondition(IPadPrimarySwipeOrder.dragOffset(10, width: 0, hasNeighbour: true) == 0)
+precondition(IPadPrimarySwipeOrder.arrivalOffset(direction: 0, width: 800, dragged: -100) == 0)
 for r in stride(from: 0.0, through: 1.0, by: 0.1) {
     for g in stride(from: 0.0, through: 1.0, by: 0.1) {
         for b in stride(from: 0.0, through: 1.0, by: 0.1) {
