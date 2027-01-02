@@ -52,11 +52,17 @@ public struct AListServer: Codable, Hashable, Identifiable, Sendable {
             guard let text = entry["server"] as? String, let url = try? WebAddress.resolve(text),
                   var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
             let path = (entry["path"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? parts.path
-            parts.path = ""; parts.query = nil; parts.fragment = nil
+            // An address may carry its account (`https://user:pass@host`): it belongs in the account
+            // fields, which stay on this device, never in `address`, which iCloud sync carries
+            // (`SyncedAListServer`) — WebDAV and Emby imports already strip it the same way.
+            let embeddedUser = parts.user, embeddedPassword = parts.password
+            parts.path = ""; parts.query = nil; parts.fragment = nil; parts.user = nil; parts.password = nil
             guard let address = parts.string else { return nil }
             let login = entry["login"] as? [String: Any]
+            func given(_ field: String) -> String? { (login?[field] as? String).flatMap { $0.isEmpty ? nil : $0 } }
             return AListServer(name: (entry["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? url.host() ?? text, address: address,
-                               root: Self.folder(path), username: login?["username"] as? String ?? "", password: login?["password"] as? String ?? "",
+                               root: Self.folder(path), username: given("username") ?? embeddedUser ?? "",
+                               password: given("password") ?? embeddedPassword ?? "",
                                folderPassword: entry["password"] as? String ?? "")
         }
         return servers.isEmpty ? nil : servers
@@ -73,6 +79,13 @@ public struct AListServer: Codable, Hashable, Identifiable, Sendable {
     var signInRefused: Error {
         username.isEmpty || password.isEmpty ? CloudFilesError.signInRequired(name)
             : TVError.unsupported(L10n.text("%@ didn't accept the user name and password.", name))
+    }
+
+    /// `address` with any embedded account (`user:pass@`) removed; unchanged when it has none.
+    static func withoutUserinfo(_ address: String) -> String {
+        guard var parts = URLComponents(string: address), parts.user != nil || parts.password != nil else { return address }
+        parts.user = nil; parts.password = nil
+        return parts.string ?? address
     }
 
     static func folder(_ path: String) -> String {
@@ -96,27 +109,46 @@ public enum AListServers {
         #endif
     }
 
+    /// The saved servers, or an empty list when nothing is saved. Throws when a saved copy
+    /// exists but cannot be read: that is not an empty list, and writing back from one
+    /// would drop every saved server (and its password).
+    public static func loadOrThrow() throws -> [AListServer] {
+        guard let data = try vault.read() else { return [] }
+        return try JSONDecoder().decode([AListServer].self, from: data)
+    }
+
+    /// For readers only; anything that writes the list back uses `loadOrThrow`.
     public static func load() -> [AListServer] {
-        do {
-            guard let data = try vault.read() else { return [] }
-            return (try? JSONDecoder().decode([AListServer].self, from: data)) ?? []
-        } catch {
+        do { return try loadOrThrow() } catch {
             Diagnostics.shared.record(.warning, "files", "servers not read: \(error)")
             return []
         }
     }
 
     public static func save(_ servers: [AListServer]) throws {
+        _ = try loadOrThrow()
         try vault.write(servers.isEmpty ? nil : JSONEncoder().encode(servers))
         NotificationCenter.default.post(name: CloudFiles.drivesChanged, object: nil)
     }
 
-    /// Adds servers, or updates the saved one at the same address and folder. Returns the servers as saved.
+    /// The same saved server, to update rather than add beside: same address and folder, same account,
+    /// and same kind (nil is AList, from before kinds were saved). Two accounts on one server, or an
+    /// AList entry and a WebDAV share at one address, are two servers.
+    static func isSame(_ saved: AListServer, _ server: AListServer) -> Bool {
+        func user(_ value: AListServer) -> String {
+            value.username.isEmpty ? URLComponents(string: value.address)?.user ?? "" : value.username
+        }
+        return AListServer.withoutUserinfo(saved.address) == AListServer.withoutUserinfo(server.address)
+            && saved.root == server.root && user(saved) == user(server)
+            && (saved.kind ?? .alist) == (server.kind ?? .alist)
+    }
+
+    /// Adds servers, or updates the saved one that is the same server (`isSame`). Returns the servers as saved.
     @discardableResult
     public static func add(_ servers: [AListServer]) throws -> [AListServer] {
-        var saved = load(), result: [AListServer] = []
+        var saved = try loadOrThrow(), result: [AListServer] = []
         for var server in servers {
-            if let index = saved.firstIndex(where: { $0.address == server.address && $0.root == server.root }) {
+            if let index = saved.firstIndex(where: { isSame($0, server) }) {
                 server.id = saved[index].id
                 // A list that is added again doesn't know the other address the viewer gave (#2552).
                 if server.backupAddress == nil { server.backupAddress = saved[index].backupAddress }
@@ -130,7 +162,7 @@ public enum AListServers {
     }
 
     public static func update(_ server: AListServer) throws {
-        var saved = load()
+        var saved = try loadOrThrow()
         guard let index = saved.firstIndex(where: { $0.id == server.id }) else { return }
         saved[index] = server
         try save(saved)
@@ -138,7 +170,7 @@ public enum AListServers {
     }
 
     public static func remove(_ id: String) throws {
-        try save(load().filter { $0.id != id })
+        try save(try loadOrThrow().filter { $0.id != id })
         NotificationCenter.default.post(name: changed, object: nil)
     }
 
@@ -153,8 +185,12 @@ public enum AListServers {
         public var username: String
         public var kind: AListServer.Kind?
         public init(_ server: AListServer) {
-            id = server.id; name = server.name; address = server.address; root = server.root
-            username = server.username; kind = server.kind
+            id = server.id; name = server.name; root = server.root; kind = server.kind
+            // Never carry an account embedded in the address either (a server saved before imports
+            // stripped it): sync is for where the server lives, not its password. The user name
+            // alone may travel, as it does in its own field.
+            address = AListServer.withoutUserinfo(server.address)
+            username = server.username.isEmpty ? URLComponents(string: server.address)?.user ?? "" : server.username
         }
     }
 
@@ -169,7 +205,10 @@ public enum AListServers {
     /// The list merged with other devices': servers they added arrive with empty passwords, servers they
     /// removed go away, and a server edited there keeps this device's password.
     public static func adopt(_ synced: [CloudSyncItem<SyncedAListServer>]) {
-        let local = load()
+        guard let local = try? loadOrThrow() else {
+            Diagnostics.shared.record(.error, "files", "servers not read; synced servers not adopted")
+            return
+        }
         var next = local
         for item in synced {
             let value = item.value

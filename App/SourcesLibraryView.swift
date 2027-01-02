@@ -1246,7 +1246,7 @@ struct SourcesLibraryView: View {
             #if os(tvOS)
             settingsPage(entry)
             #else
-            SitesView(only: entry.address)
+            SinglePlaylistSubscriptionPage(address: entry.address)
             #endif
         }
     }
@@ -2073,10 +2073,13 @@ struct LibraryAccount: Identifiable {
 extension CloudProvider {
     /// Forgets the drive's sign-in, and the copy a plugin kept of it, then restarts plugin sessions.
     @MainActor static func signOut(_ provider: CloudProvider) {
-        var accounts = (try? CloudDriveAccounts.load()) ?? CloudDriveAccounts()
-        provider.clear(&accounts)
+        do {
+            try CloudDriveAccounts.update { accounts in provider.clear(&accounts); return true }
+        } catch {
+            Diagnostics.shared.failure("cloud.signin", "sign-out not saved", error)
+            return
+        }
         EmbeddedJarHost.forgetPluginSignIns(provider.pluginFiles)
-        try? accounts.save()
         #if os(macOS)
         // The Mac's plugin hosts keep sessions with the old sign-in; elsewhere plugins read it on their next request.
         Task {
@@ -2086,6 +2089,25 @@ extension CloudProvider {
         #endif
     }
 }
+
+#if !os(tvOS)
+/// A dedicated live-only subscription opens its channel list; mixed, disabled or hidden sources retain the normal page.
+private struct SinglePlaylistSubscriptionPage: View {
+    @Environment(Store.self) private var store
+    let address: String
+
+    var body: some View {
+        if let entry = store.subscriptions.first(where: { $0.address == address }), entry.enabled, entry.liveEnabled,
+           store.subscriptionErrors[address] == nil, let document = store.documents[address],
+           document.sites.isEmpty, document.lives.count == 1, let live = document.lives.first,
+           !live.isBuiltIn, let current = store.liveSources.first(where: { $0.id == live.id }) {
+            ChannelListView(source: current).id(current.id)
+        } else {
+            SitesView(only: address)
+        }
+    }
+}
+#endif
 
 // MARK: Metrics
 

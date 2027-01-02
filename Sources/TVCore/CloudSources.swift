@@ -67,8 +67,9 @@ public enum CloudSources {
 extension Subscription {
     /// Adds only drives the viewer configured in Cloud Files.
     public func withCloudFiles() -> Subscription {
-        let extra = CloudFilesSource.sites().filter { site in !sites.contains { $0.key == site.key } }
-        return Subscription(origin: origin, importedAt: importedAt, sites: sites + extra, lives: lives, raw: raw)
+        let kept = sites.filter { $0.provenance == nil || !$0.key.hasPrefix(CloudFilesSource.keyPrefix) }
+        let extra = CloudFilesSource.sites().filter { site in !kept.contains { $0.key == site.key } }
+        return Subscription(origin: origin, importedAt: importedAt, sites: kept + extra, lives: lives, raw: raw)
     }
 }
 
@@ -95,7 +96,12 @@ extension Site {
     var yingxia: [String: JSONValue] { raw["yingxia"]?.object ?? [:] }
     /// A source the app provides itself: Yingxia's own (from its subscription) or a drive in Cloud Files.
     /// It never falls back to a subscription's JAR.
-    public var isBuiltIn: Bool { isCloudFiles || isTelegram || yingxia["builtin"].map { if case .bool(true) = $0 { true } else { false } } == true }
+    public var isBuiltIn: Bool { isCloudFiles || isTelegram || claimsBuiltIn }
+    var claimsBuiltIn: Bool {
+        guard yingxia["builtin"].map({ if case .bool(true) = $0 { true } else { false } }) == true else { return false }
+        guard let provenance else { return true }
+        return provenance.origin == CloudSources.current?.origin
+    }
     public var isBilibili: Bool { key == Bilibili.siteKey }
     /// The service account whose sign-in the source uses ("bilibili"), if any.
     public var account: String? { yingxia["account"]?.string }
@@ -108,12 +114,13 @@ extension Site {
     /// A built-in source's ext: its entry's own (an object) plus the app's language, the account's cookie, and the
     /// pictures the app plays beyond what AVPlayer decodes (`decodes`): ByteVC2, which the repackager converts (#957).
     /// Hongguo offers an episode it has only in ByteVC2 to an app that lists it, and tells older ones it can't play.
-    var builtInExtension: JSONValue {
+    func builtInExtension(origin: URL? = nil) -> JSONValue {
         if isCloudFiles { return .object([:]) }
         var fields = raw["ext"]?.object ?? [:]
         fields["lang"] = .string(L10n.resolvedLanguage())
         fields["decodes"] = .array([.string("bvc2")])
-        if account != nil { fields["cookie"] = .string(SourceAccounts.cookie(account)) }
+        let ownSubscription = CloudSources.current.map { origin == $0.origin || provenance?.origin == $0.origin } ?? false
+        if account != nil { fields["cookie"] = .string(ownSubscription ? SourceAccounts.cookie(account) : "") }
         return .object(fields)
     }
 

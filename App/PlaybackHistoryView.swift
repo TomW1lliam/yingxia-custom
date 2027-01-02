@@ -636,9 +636,12 @@ struct HistoryCard: View {
 
     /// Remove control, rose under the pointer. A pointer shows it; the context menu stays for touch and the remote.
     private var historyRemove: some View {
-        ArtworkBadgeButton(symbol: "xmark", label: L10n.text("Remove from history"), destructive: true) {
+        ArtworkBadgeButton(symbol: "xmark", label: L10n.text(details ? "Remove from history" : "Remove from Continue Watching"), destructive: details) {
             guard drag?.active != true else { return }
-            withAnimation(ContinuousMotion.rows) { store.removeHistory([entry.id], folded: removesFolded) }
+            withAnimation(ContinuousMotion.rows) {
+                if details { store.removeHistory([entry.id], folded: removesFolded) }
+                else { store.leaveContinueWatching([entry.id], folded: removesFolded) }
+            }
         }
         .allowsHitTesting(drag?.active != true)
     }
@@ -846,11 +849,12 @@ struct HistoryEntryMenu: View {
         WatchedMenuButtons(context: entry.context, wholeTitle: true)
         if onContinueWatching {
             Button(L10n.text("Remove from Continue Watching"), menuIcon: "minus.circle") {
-                withAnimation(ContinuousMotion.rows) { store.playbackHistory.leaveContinueWatching([entry.id]) }
+                withAnimation(ContinuousMotion.rows) { store.leaveContinueWatching([entry.id], folded: removesFolded) }
             }
-        }
-        Button(L10n.text("Remove from history"), menuIcon: "trash", role: .destructive) {
-            withAnimation(ContinuousMotion.rows) { store.removeHistory([entry.id], folded: removesFolded) }
+        } else {
+            Button(L10n.text("Remove from history"), menuIcon: "trash", role: .destructive) {
+                withAnimation(ContinuousMotion.rows) { store.removeHistory([entry.id], folded: removesFolded) }
+            }
         }
     }
 }
@@ -886,10 +890,21 @@ struct WatchedMenuButtons: View {
 }
 
 extension View {
+    /// Removes items from the shelf only; playback history and related data remain intact.
+    func continueWatchingClearConfirmation(isPresented: Binding<Bool>, perform: @escaping () -> Void) -> some View {
+        alert(L10n.text("Clear Continue Watching?"), isPresented: isPresented) {
+            Button(L10n.text("Clear Continue Watching"), action: perform)
+                .accessibilityIdentifier("history.confirmDelete")
+            Button(L10n.text("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L10n.text("Your playback history, progress, cached content and skip times are kept."))
+        }
+    }
+
     /// Asks before removing history. Off Apple TV it hangs on the button that asked (the selection bar's Delete or
     /// the bar's More menu, never both on screen): an iPad shows it as a popover pointing at its source, and hung on
     /// the whole page it pointed at the top edge, under the tab bar, its title cut off and its message gone (#3446).
-    /// Shared with Watch Now's Clear history button (#3520), so the same confirmation guards both places.
+    /// Only for actual playback history deletion, not Continue Watching.
     func historyDeleteConfirmation(isPresented: Binding<Bool>, perform: @escaping () -> Void) -> some View {
         confirmationDialog(L10n.text("Remove selected history and its cached content?"), isPresented: isPresented, titleVisibility: .visible) {
             Button(L10n.text("Remove from history"), role: .destructive, action: perform)

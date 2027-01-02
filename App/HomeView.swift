@@ -7,7 +7,7 @@ import TVCore
 struct WatchNowFollowingLink: View {
     var body: some View {
         RouteLink { DiscoverFollowingView() } label: {
-            MenuIcon.toolbarImage("calendar").foregroundStyle(.primary)
+            Label(L10n.text("Following Calendar"), toolbarIcon: "calendar").foregroundStyle(.primary)
         }
         .help(L10n.text("Following Calendar"))
         .accessibilityLabel(L10n.text("Following Calendar"))
@@ -416,13 +416,8 @@ struct HomeView: View {
             #endif
         }
         .festivalCelebration()
-        .alert(L10n.text("Remove selected history and its cached content?"), isPresented: $confirmsClearHistory) {
-            Button(L10n.text("Remove from history"), role: .destructive) {
-                store.removeHistory(Set(store.visibleHistory.map(\.id)))
-            }.accessibilityIdentifier("history.confirmDelete")
-            Button(L10n.text("Cancel"), role: .cancel) {}
-        } message: {
-            Text(L10n.text("Removing a title also clears its cached content and skip times."))
+        .continueWatchingClearConfirmation(isPresented: $confirmsClearHistory) {
+            store.leaveContinueWatching(Set(store.continueWatching.map(\.id)))
         }
         .historyDetailsDestination()
         .task {
@@ -451,7 +446,7 @@ struct HomeView: View {
             // Quick search from Watch Now (#2830), as on the phone page: Global Search streams results
             // in source by source with progress while the rest keep searching.
             ToolbarItem(placement: .primaryAction) {
-                Button { store.openSearch(from: .home) } label: { MenuIcon.toolbarImage("magnifyingglass").foregroundStyle(.primary) }
+                Button { store.openSearch(from: .home) } label: { Label(L10n.text("Search"), toolbarIcon: "magnifyingglass").foregroundStyle(.primary) }
                     .help(L10n.text("Search"))
                     .accessibilityLabel(L10n.text("Search"))
                     .accessibilityIdentifier("home.search")
@@ -698,13 +693,12 @@ struct HomeView: View {
 
     private func continueWatching(_ entries: [PlaybackHistoryEntry], width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: Layout.headerSpacing) {
-            // SectionHeader only takes a title button, so the delete sits beside it (#3520):
-            // clearing history lived only inside the history page, behind its "…" menu.
+            // Clear only this shelf; actual history deletion remains on the history page.
             HStack {
                 SectionHeader(title: L10n.text("Continue Watching")) { openSection(.history) }
                 Spacer()
                 Button { confirmsClearHistory = true } label: {
-                    Label(L10n.text("Clear history"), systemImage: "trash").labelStyle(.iconOnly)
+                    Label(L10n.text("Clear Continue Watching"), systemImage: "trash").labelStyle(.iconOnly)
                         #if !os(tvOS)
                         .frame(width: SourceStrip.controlSize, height: SourceStrip.controlSize)
                         .glassOrFill(.regular.interactive(), Color.primary.opacity(0.06), in: Circle())

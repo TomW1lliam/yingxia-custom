@@ -1893,7 +1893,8 @@ struct MobilePlayerView: View {
 
     private var pictureGestures: PictureGestures {
         PictureGestures(tap: tapped, hold: held, swipe: swiped, levels: slidesLevels,
-                        episodes: { right in (slidesEpisodes || slidesRightEpisodes && right) && (episodeStep(back: false) != nil || episodeStep(back: true) != nil) }, channels: { channelSteps && !pip.active }, moves: zoom != nil, pinch: pinched)
+                        episodes: { right in (slidesEpisodes || slidesRightEpisodes && right) && (episodeStep(back: false) != nil || episodeStep(back: true) != nil) }, channels: { channelSteps && !pip.active },
+                        edgeBack: !inline && !locked && !pip.active ? close : nil, moves: zoom != nil, pinch: pinched)
     }
 
     /// Before iOS 26 SwiftUI's host of a UIKit view keeps the touches its view doesn't want, so the new controls take the
@@ -3312,6 +3313,16 @@ final class AirPlayMarkView: UIView, @preconcurrency AVRoutePickerViewDelegate {
 @MainActor private enum QAZoomApplied { static var area: CGSize? }
 #endif
 
+/// The leading-edge gesture is intentionally narrow so normal swipes keep seeking/changing channels.
+enum PictureEdgeBack {
+    static func begins(fromX: CGFloat, velocity: CGPoint) -> Bool {
+        fromX >= 0 && fromX <= 24 && velocity.x > abs(velocity.y)
+    }
+    static func completes(translation: CGPoint) -> Bool {
+        translation.x >= 56 && translation.x > abs(translation.y)
+    }
+}
+
 /// The picture's own gestures, in UIKit: taps, a touch and hold followed while the finger moves, slides and a pinch.
 /// SwiftUI's long press ends where a drag would begin, and a tap beside it can fire as the held finger lifts.
 struct PictureGestures: UIViewRepresentable {
@@ -3320,7 +3331,7 @@ struct PictureGestures: UIViewRepresentable {
     /// picture, any slide moves it (#4378).
     /// Up or down may go to another episode instead (`PictureSlide`).
     /// Sideways on a live channel, which has nothing to seek, goes to the next or the previous one (`LiveChannelSwipe`).
-    enum Slide { case seek, brightness, volume, episode, channel, move }
+    enum Slide { case seek, brightness, volume, episode, channel, move, back }
     /// Two fingers: where they began (in a view `in` big), the scale since then and where they are now, the end.
     enum Pinch { case began(at: CGPoint, in: CGSize), changed(scale: CGFloat, at: CGPoint), ended(scale: CGFloat) }
     /// `cancelled`: an episode or channel slide the system took away (a call, a second finger) goes nowhere.
@@ -3336,6 +3347,7 @@ struct PictureGestures: UIViewRepresentable {
     var episodes: (Bool) -> Bool = { _ in false }
     /// Whether slides sideways change the live channel here, asked as a slide begins.
     var channels: () -> Bool = { false }
+    var edgeBack: (() -> Void)? = nil
     /// The picture is zoomed: a slide moves it instead of seeking or setting a level.
     var moves = false
     /// Pinched out or in, as in YouTube: fill the screen or fit the picture, or zoom it past Fill (#4378).
@@ -3368,6 +3380,7 @@ struct PictureGestures: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: PictureGestures?
         private var start = CGPoint.zero
+        private var down = CGPoint.zero
         private var slide = Slide.seek
         private var pinchedAt = CGPoint.zero
 
@@ -3388,6 +3401,13 @@ struct PictureGestures: UIViewRepresentable {
 
         @objc func panned(_ pan: UIPanGestureRecognizer) {
             guard let view = pan.view else { return }
+            if slide == .back {
+                // Cancelled or short drags do not navigate or touch playback state.
+                if pan.state == .ended, PictureEdgeBack.completes(translation: pan.translation(in: view)) {
+                    parent?.edgeBack?()
+                }
+                return
+            }
             switch pan.state {
             case .began: parent?.swipe(.began(slide))
             case .changed:
@@ -3411,12 +3431,22 @@ struct PictureGestures: UIViewRepresentable {
             }
         }
 
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if recognizer is UIPanGestureRecognizer, recognizer.numberOfTouches == 0 {
+                down = touch.location(in: recognizer.view)
+            }
+            return true
+        }
+
         /// Sideways anywhere; up or down only away from the edges that Notification Center, Control Center and the
         /// Home indicator use.
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer, let view = pan.view else { return true }
-            if parent?.moves == true { slide = .move; return true }
             let velocity = pan.velocity(in: view)
+            if parent?.edgeBack != nil, PictureEdgeBack.begins(fromX: down.x, velocity: velocity) {
+                slide = .back; return true
+            }
+            if parent?.moves == true { slide = .move; return true }
             if abs(velocity.x) > abs(velocity.y) { slide = parent?.channels() == true ? .channel : .seek; return true }
             let location = pan.location(in: view)
             guard PictureLevel.slides(fromY: location.y, height: view.bounds.height) else { return false }

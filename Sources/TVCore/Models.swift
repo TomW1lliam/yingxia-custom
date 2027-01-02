@@ -219,7 +219,7 @@ public struct Site: Identifiable, Codable, Hashable, Sendable {
         return url
     }
     func pluginExtension(origin: URL?) throws -> JSONValue? {
-        if isBuiltIn { return builtInExtension }
+        if isBuiltIn { return builtInExtension(origin: origin) }
         guard let origin else { return raw["ext"] }
         func resolve(_ value: JSONValue) throws -> JSONValue {
             switch value {

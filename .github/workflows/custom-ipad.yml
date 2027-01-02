@@ -80,6 +80,7 @@ jobs:
           python3 Tests/Standalone/test_custom_ipad_171.py
           python3 Tests/Standalone/test_custom_ipad_174.py
           python3 Tests/Standalone/test_custom_ipad_175.py
+          python3 Tests/Standalone/test_custom_ipad_176.py
           python3 Tests/Standalone/test_custom_runtime_cache.py
           python3 Tests/Standalone/test_ios_semantic_preflight.py
           python3 Tests/Standalone/test_ipad_grouped_navigation.py

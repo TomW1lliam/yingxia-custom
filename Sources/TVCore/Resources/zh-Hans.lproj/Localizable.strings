@@ -5549,3 +5549,9 @@
 "Clear Logs" = "清空日志";
 
 "All diagnostic logs on this device are deleted. This cannot be undone." = "将删除此设备上的所有诊断日志，此操作无法撤销。";
+
+"Clear Continue Watching?" = "清空继续观看？";
+
+"Clear Continue Watching" = "清空继续观看";
+
+"Your playback history, progress, cached content and skip times are kept." = "仅移出继续观看，保留播放历史、观看进度、缓存及片头片尾跳过设置。";

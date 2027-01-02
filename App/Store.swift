@@ -684,6 +684,14 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
                                                    opens: historyLineOpens)
         playbackHistory.remove(PlaybackHistory.foldedCopies(of: ids, in: lines, since: since))
     }
+    /// Hides the selected Continue Watching lines without deleting their progress or cached media.
+    func leaveContinueWatching(_ ids: Set<String>, folded: Bool = true) {
+        guard !ids.isEmpty else { return }
+        guard mergesHistorySources, folded else { playbackHistory.leaveContinueWatching(ids); return }
+        let lines = playbackHistory.visibleEntries(hiding: hiddenSources, excludingHistory: hiddenHistorySources,
+                                                   opens: historyLineOpens)
+        playbackHistory.leaveContinueWatching(PlaybackHistory.foldedCopies(of: ids, in: lines, since: nil))
+    }
     /// Continue Watching: the visible history but titles marked watched (#3833), which leave it until played again.
     var continueWatching: [PlaybackHistoryEntry] { WatchNowQueue.continueWatching(visibleHistory) }
     /// Favorites whose source is still in the current subscription, mirroring `visibleHistory`: a favorite from a
@@ -934,15 +942,26 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         // The main profile reads the standard defaults itself, so adopt is a no-op for it.
         RecommendationSource.adopt(from: baseDefaults, into: defaults)
         SubscriptionAutoUpdate.migrate()
-        let saved = defaults.data(forKey: "subscriptions").flatMap { try? JSONDecoder().decode([SubscriptionEntry].self, from: $0) }
+        let rawList = defaults.data(forKey: "subscriptions")
+        let saved = rawList.flatMap { try? JSONDecoder().decode([SubscriptionEntry].self, from: $0) }
+        if let rawList, saved == nil, persistsChanges {
+            do { try Self.preserveDamagedSubscription(rawList, at: subscriptionListFile) }
+            catch { Diagnostics.shared.failure("subscriptions", "damaged list not preserved; original retained", error) }
+        }
         var entries = saved ?? [], copies: [String: Subscription] = [:]
         for entry in entries {
-            if let data = try? Data(contentsOf: file(for: entry)),
-               let value = try? JSONDecoder().decode(Subscription.self, from: data) { copies[entry.address] = value }
+            guard let data = try? Data(contentsOf: file(for: entry)) else { continue }
+            if let value = try? JSONDecoder().decode(Subscription.self, from: data) {
+                copies[entry.address] = value
+            } else if persistsChanges {
+                do { try Self.preserveDamagedSubscription(data, at: file(for: entry)) }
+                catch { Diagnostics.shared.failure("subscriptions", "damaged copy not preserved; original retained", error) }
+            }
         }
-        // Builds before several subscriptions kept one, in subscription.json, and before that in defaults.
-        let legacyAddress = saved == nil && profile.isMain ? defaults.string(forKey: "subscriptionAddress") : nil
-        let legacy = legacyAddress == nil ? nil : (try? Data(contentsOf: Self.legacyFile)) ?? defaults.data(forKey: "subscription")
+        // Never replace a damaged modern list with a legacy one.
+        let legacyAddress = rawList == nil && profile.isMain ? defaults.string(forKey: "subscriptionAddress") : nil
+        let legacyFileData = legacyAddress == nil ? nil : try? Data(contentsOf: Self.legacyFile)
+        let legacy = legacyAddress == nil ? nil : legacyFileData ?? defaults.data(forKey: "subscription")
         if let legacyAddress {
             entries = [SubscriptionEntry(address: legacyAddress)]
             copies[legacyAddress] = legacy.flatMap { try? JSONDecoder().decode(Subscription.self, from: $0) }
@@ -952,10 +971,28 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         for copy in copies.values { DeveloperServer.shared.follow(copy) }
         subscriptionErrors = [:]
         if persistsChanges, let legacyAddress {
-            if let legacy, copies[legacyAddress] != nil { try? Self.save(legacy, to: file(for: entries[0])) }
-            saveSubscriptionList()
-            try? FileManager.default.removeItem(at: Self.legacyFile)
-            defaults.removeObject(forKey: "subscription")
+            do {
+                // Do not remove an unreadable legacy file merely because defaults held another copy.
+                if legacyFileData == nil, FileManager.default.fileExists(atPath: Self.legacyFile.path) {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                if let legacy {
+                    if copies[legacyAddress] != nil {
+                        try saveSubscriptionCopy(legacy, for: entries[0])
+                        guard try Data(contentsOf: file(for: entries[0])) == legacy else { throw CocoaError(.fileWriteUnknown) }
+                    } else {
+                        try Self.preserveDamagedSubscription(legacy, at: Self.legacyFile)
+                    }
+                }
+                saveSubscriptionList()
+                // Retire the legacy copy only after the new list saved successfully.
+                if defaults.data(forKey: "subscriptions").flatMap({ try? JSONDecoder().decode([SubscriptionEntry].self, from: $0) })?.first?.address == legacyAddress {
+                    try? FileManager.default.removeItem(at: Self.legacyFile)
+                    defaults.removeObject(forKey: "subscription")
+                }
+            } catch {
+                Diagnostics.shared.failure("subscriptions", "legacy migration incomplete; original retained", error)
+            }
         }
         rebuildSubscription(resetting: resetting)
     }
@@ -1390,6 +1427,49 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
     private func file(for entry: SubscriptionEntry) -> URL {
         (profileFolder ?? Self.subscriptionDirectory).appending(path: "subscriptions").appending(path: entry.cacheName)
     }
+    private var subscriptionListFile: URL {
+        (profileFolder ?? Self.subscriptionDirectory).appending(path: "subscriptions").appending(path: "subscriptions-list")
+    }
+
+    /// Preserve bytes before replacing or deleting a damaged subscription, without recording its URL or contents.
+    private static func preserveDamagedSubscription(_ data: Data, at file: URL) throws {
+        let base = file.deletingLastPathComponent()
+        let first = base.appending(path: file.lastPathComponent + ".damaged")
+        let destination: URL
+        if FileManager.default.fileExists(atPath: first.path) {
+            if try Data(contentsOf: first) == data { return }
+            destination = base.appending(path: file.lastPathComponent + ".damaged-" + UUID().uuidString)
+        } else { destination = first }
+        try save(data, to: destination)
+        guard try Data(contentsOf: destination) == data else { throw CocoaError(.fileWriteUnknown) }
+        Diagnostics.shared.record(.warning, "subscriptions", "damaged subscription bytes preserved")
+    }
+
+    /// A missing file may be refetched; an unreadable or damaged existing file cannot be silently overwritten.
+    private func protectSubscriptionCopy(_ entry: SubscriptionEntry) throws {
+        let destination = file(for: entry)
+        let existing: Data
+        do { existing = try Data(contentsOf: destination) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return }
+        if (try? JSONDecoder().decode(Subscription.self, from: existing)) == nil {
+            try Self.preserveDamagedSubscription(existing, at: destination)
+        }
+    }
+
+    private func saveSubscriptionCopy(_ data: Data, for entry: SubscriptionEntry) throws {
+        try protectSubscriptionCopy(entry)
+        try Self.save(data, to: file(for: entry))
+    }
+
+    private func removeSubscriptionCopy(_ entry: SubscriptionEntry) {
+        do {
+            try protectSubscriptionCopy(entry)
+            try FileManager.default.removeItem(at: file(for: entry))
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            // There was no copy to remove.
+        } catch { Diagnostics.shared.failure("subscriptions", "old copy retained", error) }
+    }
+
     private static func save(_ data: Data, to file: URL) throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: file, options: .atomic)
@@ -1839,7 +1919,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         moved.address = url.absoluteString
         subscriptions[index] = moved
         documents[entry.address] = nil; subscriptionErrors[entry.address] = nil
-        if persistsChanges { try? FileManager.default.removeItem(at: file(for: entry)) }
+        if persistsChanges { removeSubscriptionCopy(entry) }
         keep(value, for: moved, previousOrigin: old)
         saveSubscriptionList()
         rebuildSubscription()
@@ -1889,7 +1969,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         subscriptions.removeAll { addresses.contains($0.address) }
         for entry in removed {
             documents[entry.address] = nil; subscriptionErrors[entry.address] = nil
-            if persistsChanges { try? FileManager.default.removeItem(at: file(for: entry)); removeImportedFile(entry.address) }
+            if persistsChanges { removeSubscriptionCopy(entry); removeImportedFile(entry.address) }
         }
         saveSubscriptionList()
         rebuildSubscription()
@@ -2002,6 +2082,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             subscriptionErrors[entry.address] = ImportedFiles.missingMessage
             return false
         }
+        let generation = profileGeneration
         let http = http
         let results = await withTaskGroup(of: (SubscriptionEntry, Result<SubscriptionImport, any Error>).self) { group in
             for entry in entries {
@@ -2020,6 +2101,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             for await result in group { all.append(result); arrived?(all.count) }
             return all
         }
+        guard !Task.isCancelled, generation == profileGeneration else { return [] }
         var failures: [SourceRefresh.Failure] = []
         func fail(_ entry: SubscriptionEntry, _ error: Error) {
             subscriptionErrors[entry.address] = error.localizedDescription
@@ -2033,6 +2115,8 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         // added by hand is refreshed in place, never duplicated.
         var routed: Set<String> = []
         for (entry, result) in results {
+            // A refresh that completed after its subscription was removed must not restore it.
+            guard subscriptions.contains(where: { $0.address == entry.address }) else { continue }
             switch result {
             case .success(.subscription(let value)): keep(value, for: entry)
             case .success(.directory(let listed)):
@@ -2042,8 +2126,10 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
             case .success(.comicSources), .success(.novelSources), .success(.radioPlaylist), .success(.novelIndex), .success(.lxMusicSource):
                 fail(entry, TVError.unsupported(Self.unsupportedCustomSource))
             case .success(.alist(let servers)):
-                _ = try? AListServers.add(servers)
-                routed.insert(entry.address)
+                do {
+                    _ = try AListServers.add(servers)
+                    routed.insert(entry.address)
+                } catch { fail(entry, error) }
             case .success(.feed), .success(.feedList):
                 fail(entry, TVError.unsupported(Self.unsupportedCustomSource))
             case .failure(let error):
@@ -2083,11 +2169,25 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         }
         subscriptionErrors[entry.address] = nil
         DeveloperServer.shared.follow(value.videoOnly())
-        if persistsChanges, let data = try? JSONEncoder().encode(value) { try? Self.save(data, to: file(for: entry)) }
+        if persistsChanges, let data = try? JSONEncoder().encode(value) {
+            do { try saveSubscriptionCopy(data, for: entry) }
+            catch { Diagnostics.shared.failure("subscriptions", "copy not replaced", error) }
+        }
     }
     private func saveSubscriptionList() {
         guard persistsChanges else { return }
-        defaults.set(try? JSONEncoder().encode(subscriptions), forKey: "subscriptions")
+        if let raw = defaults.data(forKey: "subscriptions"),
+           (try? JSONDecoder().decode([SubscriptionEntry].self, from: raw)) == nil {
+            // An empty stand-in must not wipe unreadable subscriptions, even if there is a backup.
+            guard !subscriptions.isEmpty else { return }
+            do { try Self.preserveDamagedSubscription(raw, at: subscriptionListFile) }
+            catch {
+                Diagnostics.shared.failure("subscriptions", "list not replaced", error)
+                return
+            }
+        }
+        guard let data = try? JSONEncoder().encode(subscriptions) else { return }
+        defaults.set(data, forKey: "subscriptions")
         cloudSync?.changed("subscriptions")
         cloudSync?.changed("importedFiles")
     }
@@ -2213,7 +2313,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         let kept = Set(next.map(\.address))
         for entry in subscriptions where !kept.contains(entry.address) {
             documents[entry.address] = nil; subscriptionErrors[entry.address] = nil
-            try? FileManager.default.removeItem(at: file(for: entry))
+            removeSubscriptionCopy(entry)
             removeImportedFile(entry.address)
         }
         subscriptions = next
@@ -2527,7 +2627,7 @@ enum FileImportOutcome: Sendable { case imported, failed, cancelled }
         let kept = Set(next.map(\.address))
         for entry in subscriptions where !kept.contains(entry.address) {
             documents[entry.address] = nil; subscriptionErrors[entry.address] = nil
-            try? FileManager.default.removeItem(at: file(for: entry))
+            removeSubscriptionCopy(entry)
             removeImportedFile(entry.address)
         }
         subscriptions = next

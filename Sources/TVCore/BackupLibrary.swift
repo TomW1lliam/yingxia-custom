@@ -299,8 +299,13 @@ public enum BackupSources {
     static let scriptLimit: Double = 60
 
     public static func restoreServers(_ servers: [BackupServer], mode: BackupMode, report: inout BackupReport) {
-        let saved = AListServers.load()
-        func same(_ a: AListServer, _ b: AListServer) -> Bool { a.address == b.address && a.root == b.root }
+        // A saved copy that cannot be read is not an empty list: restoring from one would
+        // drop every saved server (and its password).
+        guard let saved = try? AListServers.loadOrThrow() else {
+            Diagnostics.shared.record(.error, "backup", "servers not read; servers not restored")
+            return
+        }
+        func same(_ a: AListServer, _ b: AListServer) -> Bool { AListServers.isSame(a, b) }
         let wanted = servers.map(\.server)
         // A server already here keeps its passwords: the backup has none.
         let added = wanted.filter { server in !saved.contains { same($0, server) } }

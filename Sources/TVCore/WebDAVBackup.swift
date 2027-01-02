@@ -78,7 +78,7 @@ public actor WebDAVBackupClient {
 
     public init(server: WebDAVBackupServer, password: String, session: URLSession? = nil) {
         self.server = server
-        credentials = Credentials(user: server.username, password: password)
+        credentials = Credentials(user: server.username, password: password, base: server.base)
         self.session = session ?? {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 30
@@ -215,21 +215,40 @@ public actor WebDAVBackupClient {
         }
     }
 
+    /// Never send a backup or its credentials to a different host or downgrade HTTPS.
+    static func answersChallenge(base: URL?, host: String, scheme: String?) -> Bool {
+        guard let base, let baseHost = base.host()?.lowercased(), host.lowercased() == baseHost,
+              let scheme = scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        return base.scheme?.lowercased() != "https" || scheme == "https"
+    }
+
+    static func followsRedirect(base: URL?, to url: URL) -> Bool {
+        answersChallenge(base: base, host: url.host() ?? "", scheme: url.scheme)
+    }
+
     /// Answers a Basic or Digest challenge with the account, once: a second challenge means it was refused, and the 401
     /// comes back as the answer.
     private final class Credentials: NSObject, URLSessionTaskDelegate, Sendable {
-        let user: String, password: String
-        init(user: String, password: String) { self.user = user; self.password = password }
+        let user: String, password: String, base: URL?
+        init(user: String, password: String, base: URL?) { self.user = user; self.password = password; self.base = base }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge)
             async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
             switch challenge.protectionSpace.authenticationMethod {
             case NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodDefault:
-                guard challenge.previousFailureCount == 0, !user.isEmpty else { return (.rejectProtectionSpace, nil) }
+                guard challenge.previousFailureCount == 0, !user.isEmpty,
+                      WebDAVBackupClient.answersChallenge(base: base, host: challenge.protectionSpace.host,
+                                                         scheme: task.currentRequest?.url?.scheme)
+                else { return (.rejectProtectionSpace, nil) }
                 return (.useCredential, URLCredential(user: user, password: password, persistence: .none))
             default:
                 return (.performDefaultHandling, nil)
             }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? {
+            guard let url = request.url, WebDAVBackupClient.followsRedirect(base: base, to: url) else { return nil }
+            return request
         }
     }
 }

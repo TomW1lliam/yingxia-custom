@@ -272,14 +272,14 @@ public struct BackupServer: Codable, Sendable, Equatable {
 
     public init(_ server: AListServer) {
         name = server.name; address = BackupScrubber.withoutAccount(server.address); root = server.root
-        username = server.username; kind = server.kind
+        username = server.username.isEmpty ? URLComponents(string: server.address)?.user ?? "" : server.username; kind = server.kind
         backupAddress = server.backupAddress.map(BackupScrubber.withoutAccount)
     }
 
     /// The server to save: its passwords are asked for again when it is opened.
     public var server: AListServer {
-        var server = AListServer(name: name, address: address, root: root, username: username, kind: kind)
-        server.backupAddress = backupAddress
+        var server = AListServer(name: name, address: BackupScrubber.withoutAccount(address), root: root, username: username, kind: kind)
+        server.backupAddress = backupAddress.map(BackupScrubber.withoutAccount)
         return server
     }
 }

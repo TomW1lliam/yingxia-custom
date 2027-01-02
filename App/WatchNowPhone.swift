@@ -107,7 +107,7 @@ struct WatchNowPhonePage: View {
             // Quick search from Watch Now (#2830): the capsule's magnifier opens Global Search, whose
             // results already stream in source by source with progress while the rest keep searching.
             ToolbarItem(placement: .primaryAction) {
-                Button { store.openSearch(from: .home) } label: { MenuIcon.toolbarImage("magnifyingglass").foregroundStyle(.primary) }
+                Button { store.openSearch(from: .home) } label: { Label(L10n.text("Search"), toolbarIcon: "magnifyingglass").foregroundStyle(.primary) }
                     .help(L10n.text("Search"))
                     .accessibilityLabel(L10n.text("Search"))
                     .accessibilityIdentifier("home.search")
@@ -125,15 +125,15 @@ struct WatchNowPhonePage: View {
                         openRoute?(Route(page: WatchNowEditor.self) { AnyView(WatchNowEditor()) })
                     }
                     .accessibilityIdentifier("home.editToolbar")
-                    if !store.visibleHistory.isEmpty {
+                    if !store.continueWatching.isEmpty {
                         Divider()
-                        Button(L10n.text("Clear history"), menuIcon: "trash", role: .destructive) { confirmsDelete = true }
+                        Button(L10n.text("Clear Continue Watching"), menuIcon: "trash") { confirmsDelete = true }
                             .accessibilityIdentifier("home.clearHistory")
                     }
                 } label: {
                     Label(L10n.text("More"), systemImage: "ellipsis")
                 }
-                .historyDeleteConfirmation(isPresented: $confirmsDelete, perform: clearHistory)
+                .continueWatchingClearConfirmation(isPresented: $confirmsDelete, perform: clearHistory)
                 .accessibilityIdentifier("home.more")
             }
         }
@@ -143,9 +143,9 @@ struct WatchNowPhonePage: View {
         #endif
     }
 
-    /// The same removal as the history page's Clear history: every title the viewer can see, with its cached content.
+    /// Clears only the Continue Watching shelf.
     private func clearHistory() {
-        store.removeHistory(Set(store.visibleHistory.map(\.id)))
+        store.leaveContinueWatching(Set(store.continueWatching.map(\.id)))
     }
 
     @ViewBuilder private func rows(jump: @escaping (String) -> Void) -> some View {
@@ -515,8 +515,8 @@ private struct WatchNowPhoneHero: View {
             if store.subscription != nil, !entry.context.videoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button(L10n.text("Change Source"), menuIcon: "arrow.left.arrow.right") { changingSourceFor = entry }
             }
-            Button(L10n.text("Remove from history"), menuIcon: "trash", role: .destructive) {
-                store.removeHistory([entry.id])
+            Button(L10n.text("Remove from Continue Watching"), menuIcon: "minus.circle") {
+                store.leaveContinueWatching([entry.id])
             }
         }
     }

@@ -22,7 +22,7 @@ class Hotfix174(unittest.TestCase):
 
     def test_poster_has_common_actions_and_clear_alert(self):
         home = read("App/HomeView.swift")
-        self.assertIn('.alert(L10n.text("Remove selected history and its cached content?"), isPresented: $confirmsClearHistory)', home)
+        self.assertIn('.continueWatchingClearConfirmation(isPresented: $confirmsClearHistory)', home)
         self.assertEqual(home.count(".contextMenu { tabletHistorySourceMenu(entry) }"), 2)
         self.assertIn("HistoryEntryMenu(entry: entry, onContinueWatching: true)", home)
         menu = read("App/PlaybackHistoryView.swift").split("struct HistoryEntryMenu: View", 1)[1]
