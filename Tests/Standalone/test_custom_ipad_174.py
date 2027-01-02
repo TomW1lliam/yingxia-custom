@@ -40,6 +40,54 @@ class Hotfix174(unittest.TestCase):
         self.assertIn("keepDamaged(data, of: file, log: log)", read("Sources/TVCore/PlaybackHistoryPersistence.swift"))
         self.assertIn("lock.withLock { pending.removeAll()", read("Sources/TVCore/Diagnostics.swift"))
 
+    def test_detail_rating_identity_cannot_reenter_poster_resolution(self):
+        # Keep the reported SIGSEGV cycle broken: rating -> followItem -> poster -> rating.
+        view = read("App/DiscoverDetailView.swift")
+        identity = view.split("private var seasonRatingTitle: CatalogRatingTitle?", 1)[1].split(
+            "private var displayedDoubanScore:", 1)[0]
+        identity = "\n".join(line for line in identity.splitlines() if not line.strip().startswith("//"))
+        for forbidden in ("followItem", "doubanChoiceKey", "doubanPoster", "fallbackDouban", "usesDoubanItem",
+                          "displayedDoubanScore"):
+            self.assertNotIn(forbidden, identity)
+        self.assertIn("CatalogRatingTitle(item, details: details, season: current, seasonYear: seasonYear)", identity)
+        self.assertIn('?? doubanPoster', view.split("private var followItem:", 1)[1].split("private func loadAiring", 1)[0])
+
+    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
+    def test_actual_rating_identity_initializers(self):
+        source = read("App/TMDBViews.swift")
+        declaration = source.split("struct CatalogRatingTitle: Hashable, Sendable {", 1)[1].split(
+            "    func doubanScore()", 1)[0]
+        code = """import Foundation
+enum TMDBMatch {
+    enum MediaType: Hashable, Sendable { case tv, movie }
+    struct Details { let id: Int; let mediaType: MediaType; let name: String
+        let originalName: String; let year: Int? }
+}
+enum TMDBCatalog {
+    struct Item { let id: Int; let mediaType: TMDBMatch.MediaType; let name: String
+        let originalName: String; let year: Int? }
+}
+struct CatalogRatingTitle: Hashable, Sendable {""" + declaration + """}
+let card = TMDBCatalog.Item(id: 7, mediaType: .tv, name: "Card", originalName: "Original", year: 2023)
+let detail = TMDBMatch.Details(id: 7, mediaType: .tv, name: "Updated", originalName: "Updated original", year: 2024)
+let season = CatalogRatingTitle(card, details: detail, season: 2, seasonYear: 2025)
+precondition(season.id == 7 && season.type == .tv && season.name == "Updated" && season.originalName == "Updated original")
+precondition(season.season == 2 && season.year == 2025)
+let noDetail = CatalogRatingTitle(card, season: 1, seasonYear: 2023)
+precondition(noDetail.name == "Card" && noDetail.originalName == "Original" && noDetail.year == 2023)
+let blank = TMDBMatch.Details(id: 7, mediaType: .tv, name: "", originalName: "", year: nil)
+precondition(CatalogRatingTitle(card, details: blank, season: 1).name == "Card")
+precondition(CatalogRatingTitle(card, details: blank, season: 1).year == nil)
+precondition(CatalogRatingTitle(card).year == 2023)
+precondition(CatalogRatingTitle(card, details: detail).year == 2024)
+precondition(CatalogRatingTitle(detail).name == "Updated")
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            (path / "main.swift").write_text(code, encoding="utf-8")
+            subprocess.run(["swiftc", "-swift-version", "6", str(path / "main.swift"), "-o", str(path / "check")], check=True)
+            subprocess.run([str(path / "check")], check=True)
+
     @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler unavailable")
     def test_real_cooldown_behavior(self):
         source = read("Sources/TVCore/TMDBMatch.swift")

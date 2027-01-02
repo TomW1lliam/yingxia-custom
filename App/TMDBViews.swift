@@ -148,10 +148,13 @@ struct CatalogRatingTitle: Hashable, Sendable {
     let year: Int?
     let season: Int?
 
-    init(_ item: TMDBCatalog.Item, season: Int? = nil, seasonYear: Int? = nil) {
-        (id, type, name, originalName) = (item.id, item.mediaType, item.name, item.originalName)
+    // Rating identity is independent of the selected poster and the resolved Douban match.
+    init(_ item: TMDBCatalog.Item, details: TMDBMatch.Details? = nil, season: Int? = nil, seasonYear: Int? = nil) {
+        (id, type) = (item.id, item.mediaType)
+        name = details.flatMap { $0.name.isEmpty ? nil : $0.name } ?? item.name
+        originalName = details?.originalName ?? item.originalName
         self.season = season
-        year = season == nil ? item.year : seasonYear
+        year = season == nil ? (details?.year ?? item.year) : seasonYear
     }
 
     init(_ details: TMDBMatch.Details) {

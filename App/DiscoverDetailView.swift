@@ -120,7 +120,10 @@ struct DiscoverDetailView: View {
         guard let current else { return nil }
         let seasonYear = seasons.first { $0.number == current }?.year
             ?? (season?.number == current ? season?.year : nil)
-        return CatalogRatingTitle(followItem, season: current, seasonYear: seasonYear)
+        // A rating identity needs names and dates, never a resolved poster. followItem resolves
+        // the Douban poster through doubanChoiceKey, which itself depends on seasonRatingTitle.
+        // Reading followItem here creates a recursive getter chain when TV details arrive.
+        return CatalogRatingTitle(item, details: details, season: current, seasonYear: seasonYear)
     }
 
     private var displayedDoubanScore: DoubanRating.Score? {

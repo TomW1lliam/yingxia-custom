@@ -42,8 +42,9 @@ class CustomIPad171(unittest.TestCase):
     def test_173_unified_tint_source_routes_and_metadata_fallback(self):
         home = self.read("App/HomeView.swift").split("struct UnifiedWatchPage: View", 1)[1].split("struct HomeView: View", 1)[0]
         self.assertNotIn("store.watchPage == .home", home.split("private var featured", 1)[1].split("var body", 1)[0])
-        self.assertIn("DiscoverPainter.shared.tint(poster, headers:", home)
-        self.assertIn("cacheOnly: true", home)
+        prepare = self.read("App/HomeView.swift").split("struct WatchAppearancePreparation: ViewModifier", 1)[1].split("private struct UnifiedWatchScrollEdge", 1)[0]
+        self.assertIn("DiscoverPainter.shared.tint(poster, headers:", prepare)
+        self.assertIn("cacheOnly: true", prepare)
         live = self.read("App/LiveView.swift").split("struct LiveView: View", 1)[1].split("struct LiveSourcesEditor: View", 1)[0]
         self.assertIn("if !embeddedInWatch { Backdrop() }", live)
         self.assertIn("openSourceSettings(.live)", live)
@@ -119,7 +120,7 @@ class CustomIPad171(unittest.TestCase):
     def test_watch_header_and_scope(self):
         search = self.read("App/DiscoveryView.swift")
         header = search.split("private var watchRecommendationHeader", 1)[1].split("/// The source's picks", 1)[0]
-        self.assertIn('L10n.text("Video Sources")', header)
+        self.assertIn("WatchNavigationLabels.onDemandSources", header)
         self.assertIn("sourcePickerButton(site, includesDetails: false)", header)
         self.assertIn("watchRecommendationActions", header)
         self.assertIn('Image(systemName: "chevron.right")', header)
@@ -323,13 +324,17 @@ precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mk
             subprocess.run(["swiftc", "-frontend", "-parse", "-swift-version", "6", path], cwd=ROOT, check=True)
 
     def test_version_and_preflight(self):
-        project = self.read("project.yml")
         flow = self.read(".github/workflows/custom-ipad.yml")
-        self.assertIn("MARKETING_VERSION: '1.8.74'", project)
-        self.assertIn("CURRENT_PROJECT_VERSION: '113'", project)
+        build = self.read("Scripts/build-custom-ipad.sh")
+        self.assertIn("CUSTOM_MARKETING_VERSION: '1.8.75'", flow)
+        self.assertIn("CUSTOM_BUILD_NUMBER: '114'", flow)
+        self.assertIn('MARKETING_VERSION=$CUSTOM_MARKETING_VERSION', build)
+        self.assertIn('CURRENT_PROJECT_VERSION=$CUSTOM_BUILD_NUMBER', build)
+        self.assertIn("Print :CFBundleShortVersionString", build)
+        self.assertIn("Print :CFBundleVersion", build)
         self.assertIn("test_custom_ipad_171.py", flow)
         self.assertIn("needs: preflight", flow)
-        self.assertIn("1.8.74 (113)", flow)
+        self.assertIn("1.8.75 (114)", flow)
         self.assertIn("review/ipad-1.8.70", flow)
 
 if __name__ == "__main__":

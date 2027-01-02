@@ -1,6 +1,16 @@
 import SwiftUI
 import TVCore
 
+// The grouped Watch source dropdown and result sidebar share one stable canonical order.
+enum WatchSourceSidebarOrder {
+    static func arrange<T>(_ sources: [T], by order: [String], id: (T) -> String) -> [T] {
+        let ranks = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return sources.enumerated().sorted { lhs, rhs in
+            (ranks[id(lhs.element)] ?? Int.max, lhs.offset) < (ranks[id(rhs.element)] ?? Int.max, rhs.offset)
+        }.map(\.element)
+    }
+}
+
 private struct SearchSourceItem: Identifiable {
     let id: String
     let name: String
@@ -65,6 +75,7 @@ private struct SearchSourceItem: Identifiable {
         let hidden: Int, hiddenStore: ObjectIdentifier
         let scope: Int, scopeStore: ObjectIdentifier
         let order: Int, orderStore: ObjectIdentifier, orderOn: Bool
+        let watchOrder: [String]?
         /// `SearchModel.revision`: the answers, their counts and their order.
         let model: Int, modelStore: ObjectIdentifier
         /// `SourceHealth.revision`: warning dots and paused sources.
@@ -468,13 +479,18 @@ struct GlobalSearchView: View {
         // likewise; `statusChanges` moves, throttled, when one of them does).
         _ = model.results; _ = model.videoCount; _ = SourceHealth.shared.statusChanges
         let config = store.subscription
+        #if os(iOS)
+        let watchOrder = PhoneTabs.usesGroupedIPad && usesSourceSidebar ? config.map { store.recommendationSites($0).map(\.id) } : nil
+        #else
+        let watchOrder: [String]? = nil
+        #endif
         let key = SearchSourceItemsCache.Key(
             origin: config?.origin, importedAt: config?.importedAt, spider: config?.spiderURL,
             count: config?.sites.count ?? 0, merged: store.subscriptionRevision, entries: store.subscriptions,
             hidden: store.hiddenSources.revision, hiddenStore: ObjectIdentifier(store.hiddenSources),
             scope: store.searchSources.revision, scopeStore: ObjectIdentifier(store.searchSources),
             order: store.sourceOrder.revision, orderStore: ObjectIdentifier(store.sourceOrder),
-            orderOn: store.sourceOrder.enabled,
+            orderOn: store.sourceOrder.enabled, watchOrder: watchOrder,
             model: model.revision, modelStore: ObjectIdentifier(model),
             health: SourceHealth.shared.revision, locale: L10n.locale.identifier)
         let now = Date()
@@ -494,8 +510,11 @@ struct GlobalSearchView: View {
             }
             // The viewer's own order, while it is on: the search asks sources in it, so the chips show it too (#3565).
             // Otherwise built-in sources first, as the search asks them; the rest in the subscription's own order.
-            let ordered = store.sourceOrder.enabled ? store.sourceOrder.arrange(sites, origin: config.origin)
+            let baseOrder = store.sourceOrder.enabled ? store.sourceOrder.arrange(sites, origin: config.origin)
                 : sites.filter(\.isBuiltIn) + sites.filter { !$0.isBuiltIn }
+            // Sources the Watch dropdown cannot browse (search-only plugins) still appear after the
+            // shared order in their existing relative order. Response counts never reorder the sidebar.
+            let ordered = watchOrder.map { WatchSourceSidebarOrder.arrange(baseOrder, by: $0, id: \.id) } ?? baseOrder
             // Without an order of the viewer's own, sources that answered with results come first (#6214), most results
             // first; ties keep the order above. The viewer's own order stays as arranged (#8787). All Sources stays first.
             let owners = ownersCache.owners(store)
@@ -504,7 +523,7 @@ struct GlobalSearchView: View {
                                  count: answered.contains(site.id) ? model.videoCount(for: site.id) : nil,
                                  dot: store.health(of: site).warning, site: site, subscription: owners.shown(for: site))
             }
-            return ([all] + (store.sourceOrder.enabled ? items : SearchSources.byResultCount(items) { $0.count }), validUntil)
+            return ([all] + (watchOrder != nil || store.sourceOrder.enabled ? items : SearchSources.byResultCount(items) { $0.count }), validUntil)
         }
     }
 
@@ -2748,13 +2767,13 @@ struct RecommendationsView: View {
     private var watchRecommendationHeader: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
-                Text(L10n.text("Video Sources")).font(.title2.weight(.bold)).fixedSize()
+                Text(WatchNavigationLabels.onDemandSources).font(.title2.weight(.bold)).fixedSize()
                 if fixedSite == nil, let site { sourcePickerButton(site, includesDetails: false) }
                 Spacer(minLength: 8)
                 watchRecommendationActions
             }
             VStack(alignment: .leading, spacing: 8) {
-                Text(L10n.text("Video Sources")).font(.title2.weight(.bold))
+                Text(WatchNavigationLabels.onDemandSources).font(.title2.weight(.bold))
                 HStack {
                     if fixedSite == nil, let site { sourcePickerButton(site, includesDetails: false) }
                     Spacer(minLength: 0)
@@ -3070,7 +3089,7 @@ struct RecommendationsView: View {
                     Text(title).lineLimit(1)
                 }
                 .font(.subheadline.weight(selected ? .semibold : .medium))
-                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .padding(.horizontal, 10).frame(minHeight: 36)
                 .background(selected ? Color.primary.opacity(0.09) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())

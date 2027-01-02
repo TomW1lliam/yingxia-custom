@@ -29,30 +29,222 @@ private struct TabletHistoryResumeLink<Label: View>: View {
         }
     }
 }
-private struct UnifiedWatchScrollEdge: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *) {
-            content.scrollEdgeEffectHidden(true, for: .top)
+/// An artwork identity includes its profile and request, so a returning tab can reuse the
+/// exact picture but cannot show a previous title's or previous profile's cached colour.
+struct WatchArtworkKey: Equatable {
+    let profile: String
+    let id: String
+    let poster: URL?
+    let headers: [String: String]
+
+    @MainActor static func vod(_ entry: PlaybackHistoryEntry?, store: Store) -> Self? {
+        guard let entry else { return nil }
+        return Self(profile: String(describing: store.profile.id), id: entry.id,
+                    poster: entry.context.poster, headers: entry.context.posterHeaders ?? [:])
+    }
+
+    @MainActor static func live(_ store: Store) -> Self {
+        let channel = store.recentLive.first?.channel
+        // Use the same standalone logo resource as ChannelLogo, not the stream's authentication headers.
+        return Self(profile: String(describing: store.profile.id),
+                    id: channel?.id ?? store.liveSources.first?.id ?? "live",
+                    poster: channel?.logo, headers: [:])
+    }
+}
+
+/// Choose the higher-contrast foreground against the actual RGB colour, including
+/// mid-tone posters. Keep secondary and tertiary labels at least 4.5:1 (WCAG).
+struct WatchInkContrast {
+    let light: Bool
+    let secondaryOpacity: Double
+    let tertiaryOpacity: Double
+
+    init(red: Double, green: Double, blue: Double) {
+        let background = Self.luminance(red, green, blue)
+        let light = 1.05 / (background + 0.05) >= (background + 0.05) / 0.05
+        self.light = light
+        let ink = light ? 1.0 : 0.0
+        func opacity(_ preferred: Double) -> Double {
+            let mixed = Self.luminance(red * (1 - preferred) + ink * preferred,
+                                       green * (1 - preferred) + ink * preferred,
+                                       blue * (1 - preferred) + ink * preferred)
+            let ratio = (max(mixed, background) + 0.05) / (min(mixed, background) + 0.05)
+            return ratio >= 4.5 ? preferred : 1
+        }
+        secondaryOpacity = opacity(0.86)
+        tertiaryOpacity = opacity(0.76)
+    }
+
+    static func luminance(_ red: Double, _ green: Double, _ blue: Double) -> Double {
+        func linear(_ s: Double) -> Double { s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4) }
+        return linear(red) * 0.2126 + linear(green) * 0.7152 + linear(blue) * 0.0722
+    }
+}
+
+private struct WatchArtworkRequest: Equatable {
+    let key: WatchArtworkKey?
+    let enabled: Bool
+}
+
+/// Owned by RootView, not a tab's disposable view state. At most one actual hero and two
+/// palettes are held; the painter also has its existing bounded cache.
+@MainActor @Observable final class UnifiedWatchAppearance {
+    var hero: (key: WatchArtworkKey, paint: DiscoverPaint)?
+    var vodTint: (key: WatchArtworkKey, tint: DiscoverTint)?
+    var liveTint: (key: WatchArtworkKey, tint: DiscoverTint)?
+
+    /// A quiet, deterministic pure colour while a never-seen cover is loading (or a live
+    /// channel has no logo). No request for a playlist or video is made to derive a colour.
+    static func fallback(_ key: WatchArtworkKey, dark: Bool) -> DiscoverTint {
+        let hash = key.id.utf8.reduce(UInt64(2166136261)) { ($0 ^ UInt64($1)) &* 16777619 }
+        let colours: [(Double, Double, Double)] = dark
+            ? [(0.16, 0.22, 0.25), (0.22, 0.19, 0.26), (0.19, 0.23, 0.20), (0.26, 0.21, 0.18)]
+            : [(0.84, 0.90, 0.93), (0.91, 0.86, 0.94), (0.87, 0.92, 0.86), (0.95, 0.90, 0.83)]
+        let rgb = colours[Int(hash % UInt64(colours.count))]
+        return DiscoverTint(red: rgb.0, green: rgb.1, blue: rgb.2)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var unifiedWatchAppearance: UnifiedWatchAppearance? = nil
+}
+
+/// Prepares the two independent palettes and the featured card outside TabView's pages.
+/// These tasks change only with artwork identity/settings, never when the primary tab changes.
+struct WatchAppearancePreparation: ViewModifier {
+    @Environment(Store.self) private var store
+    @StoredSetting(HomeHeroPosterPreference.key) private var showsHomeHeroPoster = HomeHeroPosterPreference.standard
+    @StoredSetting(HeroTintPreference.key) private var usesPosterTint = HeroTintPreference.standard
+    let appearance: UnifiedWatchAppearance
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if PhoneTabs.usesGroupedIPad {
+            let featured = store.continueWatching.first
+            let vodKey = WatchArtworkKey.vod(featured, store: store)
+            let liveKey = WatchArtworkKey.live(store)
+            let heroRequest = WatchArtworkRequest(key: vodKey, enabled: showsHomeHeroPoster && store.watchNowLayout.shows(HomeSection.continueWatching.rawValue))
+            let vodRequest = WatchArtworkRequest(key: vodKey, enabled: usesPosterTint)
+            let liveRequest = WatchArtworkRequest(key: liveKey, enabled: usesPosterTint)
+            content
+                .environment(\.unifiedWatchAppearance, appearance)
+                .task(id: heroRequest) {
+                    guard heroRequest.enabled, let key = heroRequest.key, let featured,
+                          appearance.hero?.key != key else { return }
+                    let loader = WatchNowHeroState()
+                    await loader.load([featured], wide: true, enrich: true)
+                    guard !Task.isCancelled, let paint = loader.paints[featured.id] else { return }
+                    appearance.hero = (key, paint)
+                }
+                .task(id: vodRequest) {
+                    guard vodRequest.enabled, let key = vodRequest.key, let featured,
+                          appearance.vodTint?.key != key else { return }
+                    let context = featured.context
+                    if let poster = context.poster,
+                       let result = await DiscoverPainter.shared.tint(poster, headers: context.posterHeaders ?? [:]) {
+                        if !Task.isCancelled { appearance.vodTint = (key, result) }
+                        return
+                    }
+                    // The pure colour never triggers a new metadata request.
+                    let known = await WatchNowHeroState.knownDetails(context, cacheOnly: true)
+                    if let poster = known?.heroPoster ?? known?.poster ?? known?.backdrop,
+                       let result = await DiscoverPainter.shared.tint(poster), !Task.isCancelled {
+                        appearance.vodTint = (key, result)
+                    }
+                }
+                .task(id: liveRequest) {
+                    guard liveRequest.enabled, appearance.liveTint?.key != liveKey,
+                          let logo = liveKey.poster else { return }
+                    if let result = await DiscoverPainter.shared.tint(logo), !Task.isCancelled {
+                        appearance.liveTint = (liveKey, result)
+                    }
+                }
         } else { content }
     }
 }
+
+private struct UnifiedWatchScrollEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            // The native floating glass bar samples the continuous Watch canvas, not an opaque toolbar band.
+            content.toolbarBackground(.hidden, for: .tabBar)
+                .scrollEdgeEffectHidden(true, for: .top)
+        } else { content }
+    }
+}
+
 /// One primary Watch tab; these buttons select the original content pages without creating a nested tab bar.
 struct UnifiedWatchPage: View {
     @Environment(Store.self) private var store
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.colorScheme) private var scheme
-    @StoredSetting(HomeHeroPosterPreference.key) private var showsHomeHeroPoster = HomeHeroPosterPreference.standard
+    @Environment(\.unifiedWatchAppearance) private var appearance
     @StoredSetting(HeroTintPreference.key) private var usesPosterTint = HeroTintPreference.standard
-    @State private var hero = WatchNowHeroState()
-    @State private var tint: DiscoverTint?
     private var featured: PlaybackHistoryEntry? {
         guard UIDevice.current.userInterfaceIdiom == .pad else { return nil }
         return store.continueWatching.first
     }
-    private var paint: DiscoverPaint? { featured.flatMap { hero.paints[$0.id] } }
-    private var tintPaint: DiscoverTint? { usesPosterTint ? tint : nil }
+    private var vodKey: WatchArtworkKey? { WatchArtworkKey.vod(featured, store: store) }
+    private var paint: DiscoverPaint? { appearance?.hero?.key == vodKey ? appearance?.hero?.paint : nil }
+    private var tintPaint: DiscoverTint? {
+        guard usesPosterTint else { return nil }
+        if store.watchPage == .live {
+            let key = WatchArtworkKey.live(store)
+            if let liveTint = appearance?.liveTint, liveTint.key == key { return liveTint.tint }
+            return UnifiedWatchAppearance.fallback(key, dark: scheme == .dark)
+        }
+        guard let key = vodKey else { return nil }
+        if let vodTint = appearance?.vodTint, vodTint.key == key { return vodTint.tint }
+        if let paint { return DiscoverTint(red: paint.red, green: paint.green, blue: paint.blue) }
+        return UnifiedWatchAppearance.fallback(key, dark: scheme == .dark)
+    }
+
+    private var contrast: WatchInkContrast? {
+        tintPaint.map { WatchInkContrast(red: $0.red, green: $0.green, blue: $0.blue) }
+    }
+    private var primaryInk: Color { contrast.map { $0.light ? .white : .black } ?? .primary }
+    private var secondaryInk: Color { contrast.map { primaryInk.opacity($0.secondaryOpacity) } ?? .secondary }
+    private var accentInk: Color { contrast == nil ? Brand.accent : primaryInk }
 
     var body: some View {
+        let ink = contrast
+        let inkScheme: ColorScheme? = ink.map { $0.light ? .dark : .light }
+        GeometryReader { proxy in
+            if #available(iOS 26, *) {
+                // Match Discover's full-bleed canvas; pad the controls back into the safe area,
+                // so the native transparent tab and navigation bars remain unobstructed.
+                ZStack(alignment: .top) {
+                    canvas
+                    pages.padding(.top, proxy.safeAreaInsets.top)
+                }
+                .ignoresSafeArea(edges: .top)
+            } else {
+                pages.background { canvas }
+            }
+        }
+        .foregroundStyle(primaryInk, secondaryInk, ink.map { primaryInk.opacity($0.tertiaryOpacity) } ?? .secondary)
+        .tint(accentInk)
+        .environment(\.colorScheme, inkScheme ?? scheme)
+        .barsColorScheme(inkScheme)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .modifier(UnifiedWatchScrollEdge())
+        .accessibilityIdentifier("watch.unified")
+    }
+
+    private var canvas: some View {
+        ZStack {
+            if let tintPaint {
+                tintPaint.color.ignoresSafeArea().allowsHitTesting(false)
+            } else {
+                Backdrop()
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: tintPaint)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var pages: some View {
         VStack(spacing: 0) {
             HStack(spacing: 22) {
                 kind(.home, title: WatchNavigationLabels.onDemand)
@@ -66,43 +258,6 @@ struct UnifiedWatchPage: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .background {
-            if let tintPaint {
-                tintPaint.color.ignoresSafeArea().allowsHitTesting(false)
-            } else {
-                Backdrop()
-            }
-        }
-        .environment(\.colorScheme, tintPaint.map { $0.isDark ? .dark : .light } ?? scheme)
-        .barsColorScheme(tintPaint.map { $0.isDark ? .dark : .light })
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .modifier(UnifiedWatchScrollEdge())
-        .task(id: "\(featured?.id ?? "")|\(showsHomeHeroPoster)|\(store.watchNowLayout.shows(HomeSection.continueWatching.rawValue))") {
-            guard showsHomeHeroPoster, store.watchNowLayout.shows(HomeSection.continueWatching.rawValue), let featured else {
-                hero = WatchNowHeroState()
-                return
-            }
-            hero = WatchNowHeroState()
-            await hero.load([featured], wide: true, enrich: showsHomeHeroPoster)
-        }
-        .task(id: "\(featured?.id ?? "")|\(featured?.context.poster?.absoluteString ?? "")|\(usesPosterTint)") {
-            guard !Task.isCancelled else { return }
-            tint = nil
-            guard usesPosterTint, let featured else { return }
-            let context = featured.context
-            // The actual cover's colour, not its blurred image. No new metadata request for this setting.
-            if let poster = context.poster,
-               let result = await DiscoverPainter.shared.tint(poster, headers: context.posterHeaders ?? [:]) {
-                if !Task.isCancelled { tint = result }
-                return
-            }
-            let known = await WatchNowHeroState.knownDetails(context, cacheOnly: true)
-            if let poster = known?.heroPoster ?? known?.poster ?? known?.backdrop,
-               let result = await DiscoverPainter.shared.tint(poster), !Task.isCancelled {
-                tint = result
-            }
-        }
-        .accessibilityIdentifier("watch.unified")
     }
 
     private func kind(_ section: AppSection, title: String) -> some View {
@@ -113,9 +268,9 @@ struct UnifiedWatchPage: View {
             VStack(spacing: 2) {
                 Text(title)
                     .font(.headline)
-                    .foregroundStyle(selected ? Brand.accent : Color.secondary)
+                    .foregroundStyle(selected ? accentInk : secondaryInk)
                     .frame(minHeight: 36)
-                Capsule().fill(selected ? Brand.accent : Color.clear)
+                Capsule().fill(selected ? accentInk : Color.clear)
                     .frame(width: 26, height: 3)
             }
             .frame(minWidth: 64, minHeight: 44)
@@ -222,7 +377,7 @@ struct HomeView: View {
             ScrollViewReader { reader in
                 ScrollView {
                     Group {
-                        if let config = store.subscription, !settled, showsPlaceholder(config) {
+                        if let config = store.subscription, !embeddedInWatch, !settled, showsPlaceholder(config) {
                             placeholders(config)
                         } else {
                             sections(width: proxy.size.width)
@@ -560,8 +715,8 @@ struct HomeView: View {
                 .accessibilityIdentifier("home.continueWatching.clearHistory")
             }
             #if os(iOS)
-            if tablet, showsHomeHeroPoster, let entry = entries.first, let paint = tabletPaint {
-                tabletWatchShelf(entry: entry, paint: paint, remaining: Array(entries.dropFirst()), width: width)
+            if tablet, showsHomeHeroPoster, let entry = entries.first {
+                tabletWatchShelf(entry: entry, paint: tabletPaint, remaining: Array(entries.dropFirst()), width: width)
             } else {
                 compactWatchShelf(entries)
             }
@@ -594,7 +749,7 @@ struct HomeView: View {
 
     #if os(iOS)
     // One featured title and the remaining history share the section; no extra full-width hero or duplicate card.
-    @ViewBuilder private func tabletWatchShelf(entry: PlaybackHistoryEntry, paint: DiscoverPaint, remaining: [PlaybackHistoryEntry], width: CGFloat) -> some View {
+    @ViewBuilder private func tabletWatchShelf(entry: PlaybackHistoryEntry, paint: DiscoverPaint?, remaining: [PlaybackHistoryEntry], width: CGFloat) -> some View {
         let available = max(240, min(width, Layout.maxWidth) - Layout.gutter * 2)
         if available >= 680, !remaining.isEmpty {
             let featuredWidth = min(available * 0.55, 640)
@@ -619,12 +774,18 @@ struct HomeView: View {
         }
     }
 
-    private func tabletFeaturedCard(_ entry: PlaybackHistoryEntry, paint: DiscoverPaint, width: CGFloat, height: CGFloat) -> some View {
+    private func tabletFeaturedCard(_ entry: PlaybackHistoryEntry, paint: DiscoverPaint?, width: CGFloat, height: CGFloat) -> some View {
         TabletHistoryResumeLink(entry: entry) {
             ZStack(alignment: .bottomLeading) {
                 Color.black
-                Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
-                    .frame(width: width, height: height).clipped()
+                if let paint {
+                    Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
+                        .frame(width: width, height: height).clipped()
+                } else {
+                    // The large card's geometry never depends on the async painted image.
+                    PosterImage(url: entry.context.poster, headers: entry.context.posterHeaders ?? [:], shape: HistoryMetrics.landscapeShape)
+                        .frame(width: width, height: height).clipped()
+                }
                 LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .center, endPoint: .bottom)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(entry.context.displayVideoName).font(.title2.weight(.bold)).lineLimit(2)
