@@ -149,13 +149,15 @@ class CustomIPad171(unittest.TestCase):
         view = self.read("App/DiscoveryView.swift")
         self.assertIn("case featured, television, movies, variety", view)
         self.assertIn("DoubanCatalog.items(feed, count: 10", view)
-        self.assertIn("TMDBCatalog.page(kind.tmdb", view)
+        self.assertIn("fetchTMDB(kind.tmdb", view)
+        self.assertIn("TMDBCatalog.page(feed, reload: reload)", view)
         self.assertIn("let score = douban ?? imdb ?? tmdb", view)
         self.assertIn('L10n.text("Not Yet Rated")', view)
         self.assertIn("board.items.enumerated()", view)
         self.assertIn("hotBoardInterval", view)
         self.assertIn("search.hotBoards.cache.v1", view)
-        self.assertIn("before.filter { old in !updated.contains", view)
+        self.assertIn("if let board {", view)
+        self.assertIn("boards.removeAll { $0.kind == kind }", view)
         self.assertIn("[3, 6, 12, 24]", view)
 
     def test_metadata_and_chart_regressions(self):
@@ -326,15 +328,15 @@ precondition(EpisodeLabels.downloadSelectionTitle("A long unnumbered filename.mk
     def test_version_and_preflight(self):
         flow = self.read(".github/workflows/custom-ipad.yml")
         build = self.read("Scripts/build-custom-ipad.sh")
-        self.assertIn("CUSTOM_MARKETING_VERSION: '1.8.76'", flow)
-        self.assertIn("CUSTOM_BUILD_NUMBER: '115'", flow)
+        self.assertIn("CUSTOM_MARKETING_VERSION: '1.8.77'", flow)
+        self.assertIn("CUSTOM_BUILD_NUMBER: '116'", flow)
         self.assertIn('MARKETING_VERSION=$CUSTOM_MARKETING_VERSION', build)
         self.assertIn('CURRENT_PROJECT_VERSION=$CUSTOM_BUILD_NUMBER', build)
         self.assertIn("Print :CFBundleShortVersionString", build)
         self.assertIn("Print :CFBundleVersion", build)
         self.assertIn("test_custom_ipad_171.py", flow)
         self.assertIn("needs: preflight", flow)
-        self.assertIn("1.8.76 (115)", flow)
+        self.assertIn("1.8.77 (116)", flow)
         self.assertIn("review/ipad-1.8.70", flow)
 
 if __name__ == "__main__":

@@ -260,8 +260,9 @@ struct DiscoverDetailView: View {
         }
         .task(id: model.failed ? doubanItem?.id : nil) {
             // A Douban catalog item already has a verified identity. No speculative title matching.
-            guard model.failed, let id = doubanItem?.id, let match = try? await DoubanRating.subject(id),
-                  !Task.isCancelled else { return }
+            guard model.failed, let item = doubanItem,
+                  let match = try? await DoubanRating.subject(item.id, mediaType: item.mediaType),
+                  match.id == item.id, !Task.isCancelled else { return }
             exactDouban = match
         }
         .task(id: selectedRatingTitle) {
