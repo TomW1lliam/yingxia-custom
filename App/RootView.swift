@@ -167,6 +167,12 @@ struct RootView: View {
     @State private var pendingWatchResume: Route?
     // Keep Watch artwork across native TabView page lifetimes.
     @State private var watchAppearance = UnifiedWatchAppearance()
+    // Translation belongs to the content of the selected native tab, never the native tab bar.
+    @Environment(\.accessibilityReduceMotion) private var reducesPrimaryMotion
+    @State private var primarySwipePage: AppSection?
+    @State private var primarySwipeOffset: CGFloat = 0
+    @State private var primarySwipeSettling = false
+    @State private var primarySwipeToken = UUID()
     #endif
     /// The More tab's stack, untyped so it can hold both More sections and `Route` pages, with one stable
     /// `openRoute` for its life (#272).
@@ -363,8 +369,17 @@ struct RootView: View {
                 .modifier(WatchAppearancePreparation(appearance: watchAppearance))
                 .background {
                     if PhoneTabs.usesGroupedIPad {
-                        IPadPrimarySwipe(canBegin: { canSwipePrimary }, currentTab: { tabIdentity(store.section) }, step: { stepPrimary($0) })
+                        IPadPrimarySwipe(canBegin: { canSwipePrimary }, currentTab: { tabIdentity(store.section) },
+                                         changed: { dragPrimary(x: $0, width: $1) }, cancelled: { cancelPrimary() },
+                                         step: { stepPrimary($0, width: $1) })
                     }
+                }
+                .onChange(of: tabIdentity(store.section)) { _, selected in
+                    // An external tap/route must never inherit the departing page's offset.
+                    if let page = primarySwipePage, page != selected { resetPrimarySwipe() }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase != .active { resetPrimarySwipe() }
                 }
                 .environment(\.openWatchResume, PhoneTabs.usesGroupedIPad && tabs.contains(.home) ? RouteOpener { route in
                     // A resume from History opens directly over Watch, so leaving its detail returns to Watch.
@@ -638,7 +653,7 @@ struct RootView: View {
             // The page is the section's own: iOS 18 keeps a tab's page by its place in the bar, so a section the
             // tab bar editor put in another's place (Novels for Favorites) got a stack whose links pushed
             // nothing (#1012, #1115). iOS 26 and 27 didn't.
-            Tab(value: item) { tabPage(item).id(item).tint(Brand.accent) } label: { tabLabel(item) }
+            Tab(value: item) { primarySwipeContent(item).id(item).tint(Brand.accent) } label: { tabLabel(item) }
                 .badge(tabBadge(item))
                 // The grouped iPad navigation has a new customization identity, so previously hidden
                 // top-bar tabs cannot hide More. Both placements have the same set.
@@ -673,16 +688,73 @@ struct RootView: View {
 
     #if os(iOS)
     private var canSwipePrimary: Bool {
-        guard PhoneTabs.usesGroupedIPad, !messageWaits else { return false }
+        guard PhoneTabs.usesGroupedIPad, !messageWaits, store.playing == nil, !primarySwipeSettling else { return false }
         let selected = tabIdentity(store.section)
         return tabs.contains(selected) && sectionPaths.path(for: selected).path.isEmpty
     }
 
-    private func stepPrimary(_ delta: Int) {
+    private func dragPrimary(x: CGFloat, width: CGFloat) {
+        guard canSwipePrimary, let selected = tabs.firstIndex(of: tabIdentity(store.section)), width > 0 else { return }
+        primarySwipePage = tabs[selected]
+        let direction = x < 0 ? 1 : -1
+        let hasNeighbour = IPadPrimarySwipeOrder.nextIndex(selected, count: tabs.count, delta: direction) != nil
+        // Direct finger feedback, with a resisted edge when there is no adjacent page.
+        primarySwipeOffset = reducesPrimaryMotion ? 0 : IPadPrimarySwipeOrder.dragOffset(x, width: width, hasNeighbour: hasNeighbour)
+    }
+
+    private func resetPrimarySwipe() {
+        primarySwipeToken = UUID()
+        primarySwipeOffset = 0
+        primarySwipePage = nil
+        primarySwipeSettling = false
+    }
+
+    private func cancelPrimary() {
+        guard primarySwipePage != nil else { return }
+        settlePrimarySwipe(afterSelection: false)
+    }
+
+    private func stepPrimary(_ delta: Int, width: CGFloat) {
         guard canSwipePrimary, let selected = tabs.firstIndex(of: tabIdentity(store.section)),
-              let next = IPadPrimarySwipeOrder.nextIndex(selected, count: tabs.count, delta: delta) else { return }
+              let next = IPadPrimarySwipeOrder.nextIndex(selected, count: tabs.count, delta: delta) else {
+            cancelPrimary(); return
+        }
         // Use the same binding as a tap. Watch restores its selected VOD/live subpage.
-        tabSelection.wrappedValue = tabs[next]
+        // The incoming content starts where the dragged page left its edge, not at zero.
+        let arrival = IPadPrimarySwipeOrder.arrivalOffset(direction: delta, width: width, dragged: primarySwipeOffset)
+        if reducesPrimaryMotion {
+            resetPrimarySwipe()
+            tabSelection.wrappedValue = tabs[next]
+            return
+        }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            primarySwipePage = tabs[next]
+            primarySwipeOffset = arrival
+            tabSelection.wrappedValue = tabs[next]
+        }
+        settlePrimarySwipe(afterSelection: true)
+    }
+
+    private func settlePrimarySwipe(afterSelection: Bool) {
+        let token = UUID()
+        primarySwipeToken = token
+        primarySwipeSettling = true
+        Task { @MainActor in
+            // Let SwiftUI mount the newly selected native tab at its initial offset first.
+            if afterSelection { try? await Task.sleep(for: .milliseconds(20)) }
+            guard primarySwipeToken == token else { return }
+            withAnimation(.easeOut(duration: 0.25)) { primarySwipeOffset = 0 }
+            try? await Task.sleep(for: .milliseconds(270))
+            guard primarySwipeToken == token else { return }
+            resetPrimarySwipe()
+        }
+    }
+
+    private func primarySwipeContent(_ item: AppSection) -> some View {
+        // Never replace the TabView or its NavigationStacks; their state and native Liquid Glass remain intact.
+        tabPage(item).offset(x: primarySwipePage == item ? primarySwipeOffset : 0)
     }
     #endif
 
@@ -745,10 +817,11 @@ struct RootView: View {
             // the viewer was stuck in that section (#1315). tvOS 26 fixed that.
             TabView(selection: tabSelection) {
                 ForEach(tabs) { item in
+                    #if os(iOS)
+                    primarySwipeContent(item).tabItem { tabLabel(item) }.tag(item).badge(tabBadge(item))
+                    #else
                     tabPage(item).tabItem { tabLabel(item) }.tag(item)
-                        #if os(iOS)
-                        .badge(tabBadge(item))
-                        #endif
+                    #endif
                 }
             }
             #if os(iOS)
@@ -988,6 +1061,19 @@ enum IPadPrimarySwipeOrder {
         guard abs(x) >= 90, abs(x) > abs(y) * 1.5 else { return nil }
         return x < 0 ? 1 : -1
     }
+
+    static func dragOffset(_ x: CGFloat, width: CGFloat, hasNeighbour: Bool) -> CGFloat {
+        guard x.isFinite, width.isFinite, width > 0 else { return 0 }
+        let distance = min(abs(x), width)
+        let moved = hasNeighbour ? distance : min(distance * 0.24, width * 0.12)
+        return x < 0 ? -moved : moved
+    }
+
+    static func arrivalOffset(direction: Int, width: CGFloat, dragged: CGFloat) -> CGFloat {
+        guard direction == -1 || direction == 1, width.isFinite, width > 0, dragged.isFinite else { return 0 }
+        let distance = min(width, max(0, -CGFloat(direction) * dragged))
+        return CGFloat(direction) * (width - distance)
+    }
 }
 
 /// Observe the window's pan without replacing the native TabView, whose liquid glass
@@ -995,12 +1081,16 @@ enum IPadPrimarySwipeOrder {
 @MainActor private struct IPadPrimarySwipe: UIViewRepresentable {
     let canBegin: () -> Bool
     let currentTab: () -> AppSection
-    let step: (Int) -> Void
+    let changed: (CGFloat, CGFloat) -> Void
+    let cancelled: () -> Void
+    let step: (Int, CGFloat) -> Void
 
     func makeUIView(context: Context) -> Anchor { Anchor(frame: .zero) }
     func updateUIView(_ view: Anchor, context: Context) {
         view.canBegin = canBegin
         view.currentTab = currentTab
+        view.changed = changed
+        view.cancelled = cancelled
         view.step = step
     }
     static func dismantleUIView(_ view: Anchor, coordinator: ()) { view.detach() }
@@ -1008,7 +1098,9 @@ enum IPadPrimarySwipeOrder {
     final class Anchor: UIView, UIGestureRecognizerDelegate {
         var canBegin: () -> Bool = { false }
         var currentTab: () -> AppSection = { .home }
-        var step: (Int) -> Void = { _ in }
+        var changed: (CGFloat, CGFloat) -> Void = { _, _ in }
+        var cancelled: () -> Void = {}
+        var step: (Int, CGFloat) -> Void = { _, _ in }
         private var startedOn: AppSection?
         private lazy var pan: UIPanGestureRecognizer = {
             let gesture = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
@@ -1067,12 +1159,26 @@ enum IPadPrimarySwipeOrder {
             return !Self.horizontal(scroll)
         }
         @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
-            if recognizer.state == .cancelled || recognizer.state == .failed { startedOn = nil; return }
-            guard recognizer.state == .ended else { return }
-            defer { startedOn = nil }
-            guard unobstructed, startedOn == currentTab() else { return }
+            if recognizer.state == .cancelled || recognizer.state == .failed {
+                if startedOn != nil { cancelled() }
+                startedOn = nil
+                return
+            }
+            guard recognizer.state == .changed || recognizer.state == .ended else { return }
+            guard unobstructed, startedOn == currentTab(), bounds.width > 0 else {
+                if startedOn != nil { cancelled() }
+                startedOn = nil
+                return
+            }
             let delta = recognizer.translation(in: window)
-            if let direction = IPadPrimarySwipeOrder.step(x: delta.x, y: delta.y) { step(direction) }
+            if recognizer.state == .changed {
+                changed(delta.x, bounds.width)
+                return
+            }
+            defer { startedOn = nil }
+            if let direction = IPadPrimarySwipeOrder.step(x: delta.x, y: delta.y) {
+                step(direction, bounds.width)
+            } else { cancelled() }
         }
     }
 }

@@ -1,5 +1,5 @@
 name: Build unsigned iPad custom app
-run-name: ${{ ((github.event_name == 'push' && contains(github.event.head_commit.message, '[ios-preflight]')) || (github.event_name == 'workflow_dispatch' && inputs.semantic_only)) && 'iOS semantic preflight only — 1.8.77 (116)' || 'Build iPad custom 1.8.77 (116) optimized public-source IPA' }}
+run-name: ${{ ((github.event_name == 'push' && contains(github.event.head_commit.message, '[ios-preflight]')) || (github.event_name == 'workflow_dispatch' && inputs.semantic_only)) && 'iOS semantic preflight only — 1.8.78 (117)' || 'Build iPad custom 1.8.78 (117) optimized public-source IPA' }}
 
 on:
   push:
@@ -37,8 +37,8 @@ permissions:
 # Official Release is gated on a private vault unavailable to public CI.
 env:
   BUILD_CONFIGURATION: Debug
-  CUSTOM_MARKETING_VERSION: '1.8.77'
-  CUSTOM_BUILD_NUMBER: '116'
+  CUSTOM_MARKETING_VERSION: '1.8.78'
+  CUSTOM_BUILD_NUMBER: '117'
 
 concurrency:
   group: ipad-build-${{ github.ref }}
