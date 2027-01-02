@@ -120,9 +120,10 @@ struct DoubanSubjectEditor: View {
 struct DoubanMetadataFallback: View {
     let match: DoubanRating.Match
     var body: some View {
-        if match.year != nil || match.directors?.isEmpty == false || match.actors?.isEmpty == false {
+        if match.year != nil || match.directors?.isEmpty == false || match.actors?.isEmpty == false || match.overview?.isEmpty == false {
             VStack(alignment: .leading, spacing: 10) {
                 Text(L10n.text("Douban")).font(.headline)
+                if let overview = match.overview, !overview.isEmpty { row(L10n.text("Overview"), ContentText.display(overview)) }
                 if let year = match.year { row(L10n.text("Year"), String(year)) }
                 if let names = match.directors, !names.isEmpty { row(L10n.text("Director"), names.joined(separator: " · ")) }
                 if let names = match.actors, !names.isEmpty { row(L10n.text("Cast"), names.joined(separator: " · ")) }

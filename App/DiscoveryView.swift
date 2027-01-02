@@ -1719,8 +1719,10 @@ struct GlobalSearchView: View {
                 if hotLoading {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 110)
                 } else {
-                    Text(L10n.text("Charts temporarily unavailable")).font(.subheadline).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 90)
+                    VStack(spacing: 8) {
+                        Text(L10n.text("Charts temporarily unavailable")).font(.subheadline).foregroundStyle(.secondary)
+                        Button(L10n.text("Try Again")) { Task { await updateHotBoards(force: true) } }
+                    }.frame(maxWidth: .infinity, minHeight: 90)
                 }
             } else {
                 let columns = searchPageWidth >= 1000 ? 4 : searchPageWidth >= 570 ? 2 : 1
@@ -1785,29 +1787,43 @@ struct GlobalSearchView: View {
 
     @MainActor private func updateHotBoards(force: Bool) async {
         guard !hotLoading, !trendingOff else { return }
-        let before = hotBoards
+        hotLoading = true
+        defer { hotLoading = false }
+        let missing = SearchHotBoard.Kind.allCases.filter { kind in !hotBoards.contains { $0.kind == kind } }
+        // Discover already keeps successful provider charts on disk. Restore missing boards from that cache
+        // before asking the network; the original fetch date and the provider are retained.
+        let kept = await Task.detached(priority: .utility) {
+            missing.compactMap { SearchHotBoard.cached($0) }
+        }.value
+        guard !Task.isCancelled else { return }
+        var boards = hotBoards
+        for board in kept where !boards.contains(where: { $0.kind == board.kind }) { boards.append(board) }
+        if !kept.isEmpty, let data = try? JSONEncoder().encode(boards) { hotBoardData = data }
+
         let now = Date()
         let lifetime = Double(hotBoardInterval) * 3600
         var attempts = (try? JSONDecoder().decode([String: Date].self, from: hotAttemptData)) ?? [:]
         let due = SearchHotBoard.Kind.allCases.filter { kind in
-            if let last = attempts[kind.rawValue], last <= now, now.timeIntervalSince(last) < (force ? 60 : 1800) { return false }
-            return force || !before.contains { $0.kind == kind && now.timeIntervalSince($0.updatedAt) < lifetime }
+            let existing = boards.first { $0.kind == kind }
+            return SearchChartRefreshPolicy.shouldRequest(lastSuccess: existing?.updatedAt,
+                lastAttempt: attempts[kind.rawValue], now: now, lifetime: lifetime, force: force)
         }
         guard !due.isEmpty else { return }
-        for kind in due { attempts[kind.rawValue] = now }
-        if let data = try? JSONEncoder().encode(attempts) { hotAttemptData = data }
-        hotLoading = true
-        defer { hotLoading = false }
-        let updated = await withTaskGroup(of: SearchHotBoard?.self, returning: [SearchHotBoard].self) { group in
-            for kind in due { group.addTask { await SearchHotBoard.load(kind, reload: force) } }
-            var boards: [SearchHotBoard] = []
-            for await board in group { if let board { boards.append(board) } }
-            return boards
+        await withTaskGroup(of: (SearchHotBoard.Kind, SearchHotBoard?).self) { group in
+            for kind in due { group.addTask { (kind, await SearchHotBoard.load(kind, reload: force)) } }
+            for await (kind, board) in group {
+                guard !Task.isCancelled else { group.cancelAll(); return }
+                // Record completion, not start: leaving Search must not suppress its next attempt.
+                attempts[kind.rawValue] = Date()
+                if let data = try? JSONEncoder().encode(attempts) { hotAttemptData = data }
+                // Persist each successful category independently, without waiting on slower providers.
+                if let board {
+                    boards.removeAll { $0.kind == kind }
+                    boards.append(board)
+                    if let data = try? JSONEncoder().encode(boards) { hotBoardData = data }
+                }
+            }
         }
-        guard !Task.isCancelled else { return }
-        // Keep a previously successful board if its next request fails. Board ages are independent.
-        let combined = before.filter { old in !updated.contains { $0.kind == old.kind } } + updated
-        if let data = try? JSONEncoder().encode(combined) { hotBoardData = data }
     }
 
     /// Searches to run with a tap: the recent ones (removable), suggestions, the chart.
@@ -2104,6 +2120,19 @@ struct GlobalSearchView: View {
     }
 }
 #if !os(tvOS)
+/// Retry policy uses completed attempts only. Manual refresh bypasses the local cooldown;
+/// provider rate limits are still enforced by the underlying network client.
+private enum SearchChartRefreshPolicy {
+    static func shouldRequest(lastSuccess: Date?, lastAttempt: Date?, now: Date,
+                              lifetime: TimeInterval, force: Bool) -> Bool {
+        if force { return true }
+        let cooldown: TimeInterval = lastSuccess == nil ? 60 : 1800
+        if let lastAttempt, lastAttempt <= now, now.timeIntervalSince(lastAttempt) < cooldown { return false }
+        guard let lastSuccess else { return true }
+        return now.timeIntervalSince(lastSuccess) >= lifetime || lastSuccess > now
+    }
+}
+
 /// Provider order is the hot ranking, not a local sort of scores. Each displayed score keeps its provenance.
 private struct SearchHotBoard: Codable, Sendable, Identifiable {
     enum Kind: String, Codable, CaseIterable, Sendable {
@@ -2180,10 +2209,42 @@ private struct SearchHotBoard: Codable, Sendable, Identifiable {
         return score
     }
 
+    /// The same feed and server/language key Discover uses. An old answer is explicitly labelled cached,
+    /// not presented as a new ranking. Never substitute unrelated top-rated or arbitrary titles.
+    static func cached(_ kind: Kind) -> SearchHotBoard? {
+        let cache = AnswerCache.shared
+        let suffix = " · " + L10n.text("Cached")
+        if let feed = kind.douban,
+           let kept = cache.kept([DoubanCatalog.Item].self, for: AnswerCache.discoverKey("douban.\(feed.rawValue)")),
+           !kept.value.isEmpty {
+            let rows = Array(kept.value.prefix(10)).map {
+                let score = valid($0.rating, votes: $0.votes)
+                return Item(id: "douban:\($0.id)", title: $0.title, poster: $0.cover, score: score, provider: score == nil ? nil : "豆瓣")
+            }
+            return SearchHotBoard(kind: kind, items: rows, origin: "豆瓣" + suffix, updatedAt: kept.fetched)
+        }
+        let feeds: [TMDBCatalog.Feed] = kind == .featured ? [.featured, .trending] : [kind.tmdb]
+        for feed in feeds {
+            guard let kept = cache.kept(TMDBCatalog.Page.self, for: AnswerCache.discoverKey("catalog.\(feed.rawValue)")),
+                  !kept.value.items.isEmpty else { continue }
+            let items = Array(kept.value.items.prefix(10)).map { row in
+                let douban = valid(row.ratings?.douban?.rating, votes: row.ratings?.douban?.votes)
+                let imdb = valid(row.ratings?.imdb?.rating, votes: row.ratings?.imdb?.votes)
+                let tmdb = valid(row.rating, votes: row.votes)
+                let score = douban ?? imdb ?? tmdb
+                let provider: String? = douban != nil ? "豆瓣" : imdb != nil ? "IMDb" : tmdb != nil ? "TMDB" : nil
+                return Item(id: "tmdb:\(row.key)", title: row.displayName, poster: row.poster, score: score, provider: provider)
+            }
+            let origin = feed == .featured ? "IMDb · 豆瓣 · TMDB" : "TMDB"
+            return SearchHotBoard(kind: kind, items: items, origin: origin + suffix, updatedAt: kept.fetched)
+        }
+        return nil
+    }
+
     static func load(_ kind: Kind, reload: Bool) async -> SearchHotBoard? {
         var items: [Item] = []
         var origin = ""
-        if let feed = kind.douban, let rows = try? await DoubanCatalog.items(feed, count: 10, reload: reload), !rows.isEmpty {
+        if let feed = kind.douban, let rows = await fetchDouban(feed, reload: reload), !rows.isEmpty {
             items = rows.map {
                 let score = valid($0.rating, votes: $0.votes)
                 return Item(id: "douban:\($0.id)", title: $0.title, poster: $0.cover, score: score, provider: score == nil ? nil : "豆瓣")
@@ -2191,9 +2252,9 @@ private struct SearchHotBoard: Codable, Sendable, Identifiable {
             origin = "豆瓣"
         }
         if items.count < 10 {
-            var page = try? await TMDBCatalog.page(kind.tmdb, reload: reload)
+            var page = await fetchTMDB(kind.tmdb, reload: reload)
             if kind == .featured, page?.items.isEmpty != false {
-                page = try? await TMDBCatalog.page(.trending, reload: reload)
+                page = await fetchTMDB(.trending, reload: reload)
                 if page != nil { origin = "TMDB" }
             }
             if let page, !page.items.isEmpty {
@@ -2213,6 +2274,29 @@ private struct SearchHotBoard: Codable, Sendable, Identifiable {
         }
         guard !items.isEmpty else { return nil }
         return SearchHotBoard(kind: kind, items: Array(items.prefix(10)), origin: origin, updatedAt: Date())
+    }
+
+    private static func failureCode(_ error: Error) -> String {
+        if let e = error as? TMDBMatch.Failure, let status = e.status { return "HTTP \(status)" }
+        if let e = error as? TVError, case .http(let status) = e { return "HTTP \(status)" }
+        if let e = error as? URLError { return "URL error \(e.code.rawValue)" }
+        return String(describing: type(of: error))
+    }
+
+    private static func fetchDouban(_ feed: DoubanCatalog.Feed, reload: Bool) async -> [DoubanCatalog.Item]? {
+        do { return try await DoubanCatalog.items(feed, count: 10, reload: reload) }
+        catch {
+            if !Task.isCancelled { Diagnostics.shared.record(.warning, "search-charts", "douban=\(feed.rawValue) failed=\(failureCode(error))") }
+            return nil
+        }
+    }
+
+    private static func fetchTMDB(_ feed: TMDBCatalog.Feed, reload: Bool) async -> TMDBCatalog.Page? {
+        do { return try await TMDBCatalog.page(feed, reload: reload) }
+        catch {
+            if !Task.isCancelled { Diagnostics.shared.record(.warning, "search-charts", "tmdb=\(feed.rawValue) failed=\(failureCode(error))") }
+            return nil
+        }
     }
 }
 #endif

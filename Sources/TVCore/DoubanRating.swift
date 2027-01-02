@@ -17,6 +17,7 @@ public enum DoubanRating {
         public var year: Int? = nil
         public var directors: [String]? = nil
         public var actors: [String]? = nil
+        public var overview: String? = nil
     }
 
     /// The cover to show: the title's own, else the matched Douban subject's (#10806). A cover that is
@@ -78,13 +79,17 @@ public enum DoubanRating {
         UserDefaults.standard.set(match.id, forKey: "\(choices).\(key)")
     }
 
-    public static func subject(_ input: String, session: URLSession = .shared) async throws -> Match? {
+    public static func subject(_ input: String, mediaType: TMDBMatch.MediaType? = nil, reload: Bool = false,
+                               session: URLSession = .shared) async throws -> Match? {
         guard let id = subjectID(input) else { return nil }
         let key = "subject-\(id)"
-        if let match = Cache.read(key)?.match { return match }
-        var subject = try await fetchSubject(id: id, mediaType: .movie, session: session)
-        if subject == nil { subject = try await fetchSubject(id: id, mediaType: .tv, session: session) }
-        guard let match = subject?.match(id: id) else { return nil }
+        if !reload, let match = Cache.read(key)?.match, mediaType == nil || match.mediaType == mediaType { return match }
+        let preferred = mediaType ?? .movie
+        var subject = try await fetchSubject(id: id, mediaType: preferred, session: session)
+        if subject == nil, mediaType == nil {
+            subject = try await fetchSubject(id: id, mediaType: .tv, session: session)
+        }
+        guard let match = subject?.match(id: id), mediaType == nil || match.mediaType == mediaType else { return nil }
         try Task.checkCancellation()
         Cache.write(key, Entry(score: match.score, date: Date(), lasts: 2 * 86_400, match: match))
         return match
@@ -303,6 +308,17 @@ public enum DoubanRating {
         let actors: [Person]?
         let pic: Picture?
         let cover: Picture?
+        // Some subject responses omit the synopsis or return a different JSON shape.
+        // Decode it lossily so optional text cannot discard otherwise valid metadata.
+        struct OptionalText: Decodable {
+            let value: String?
+            init(from decoder: Decoder) throws {
+                if let container = try? decoder.singleValueContainer() {
+                    value = try? container.decode(String.self)
+                } else { value = nil }
+            }
+        }
+        let intro: OptionalText?
 
         /// `pic.large`, else `pic.normal`, else `cover.url`: the first that is an https address.
         var poster: URL? {
@@ -327,7 +343,8 @@ public enum DoubanRating {
                          score: score.map { Score(value: $0.value, count: $0.count, season: season) }, poster: poster,
                          year: year.flatMap(Int.init),
                          directors: directors?.compactMap(\.name).filter { !$0.isEmpty },
-                         actors: actors?.compactMap(\.name).filter { !$0.isEmpty })
+                         actors: actors?.compactMap(\.name).filter { !$0.isEmpty },
+                         overview: intro?.value?.trimmingCharacters(in: .whitespacesAndNewlines))
         }
 
         var firstSeason: Bool {

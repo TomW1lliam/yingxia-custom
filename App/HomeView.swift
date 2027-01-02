@@ -189,8 +189,10 @@ struct UnifiedWatchPage: View {
         guard usesPosterTint else { return nil }
         if store.watchPage == .live {
             let key = WatchArtworkKey.live(store)
+            // No current channel artwork: use the normal app background, not a hash-generated tint.
+            guard key.poster != nil else { return nil }
             if let liveTint = appearance?.liveTint, liveTint.key == key { return liveTint.tint }
-            return UnifiedWatchAppearance.fallback(key, dark: scheme == .dark)
+            return nil
         }
         guard let key = vodKey else { return nil }
         if let vodTint = appearance?.vodTint, vodTint.key == key { return vodTint.tint }

@@ -3040,12 +3040,15 @@ private struct DoubanTitleView: View {
     let item: DoubanCatalog.Item
     @State private var match: TMDBCatalog.Item?
     @State private var looked = false
+    @State private var subject: DoubanRating.Match?
+    @State private var subjectLoading = false
+    @State private var subjectUnavailable = false
+    @State private var subjectAttempt = 0
     var body: some View {
         Group {
             // Douban's name goes with it: a source lists the title by the name it was released under (#2744).
             if let match { DiscoverDetailView(item: match, doubanItem: item) }
-            else if looked { card }
-            else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            else { card }
         }
         .task(id: item.id) {
             guard !looked else { return }
@@ -3062,19 +3065,48 @@ private struct DoubanTitleView: View {
             Diagnostics.shared.record(.info, "douban", "title=\(item.id) matched=\(match != nil)")
             looked = true
         }
+        .task(id: looked && match == nil ? subjectAttempt : -1) {
+            guard looked, match == nil else { return }
+            // The original card carries a verified Douban subject ID, not an approximate title match.
+            subjectLoading = true
+            subjectUnavailable = false
+            defer { subjectLoading = false }
+            do {
+                let result = try await DoubanRating.subject(item.id, mediaType: item.mediaType, reload: subjectAttempt > 0)
+                guard !Task.isCancelled else { return }
+                if let result, result.id == item.id, result.mediaType == item.mediaType {
+                    subject = result
+                    subjectUnavailable = result.year == nil && result.directors?.isEmpty != false &&
+                        result.actors?.isEmpty != false && result.overview?.isEmpty != false
+                } else { subjectUnavailable = true }
+            } catch {
+                guard !Task.isCancelled else { return }
+                subjectUnavailable = true
+            }
+        }
     }
 
     private var card: some View {
         ScrollView {
             VStack(spacing: 16) {
-                PosterImage(url: item.cover).frame(width: 220, height: 330).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                PosterImage(url: item.cover ?? subject?.poster).frame(width: 220, height: 330).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 Text(ContentText.display(item.title)).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
                 if !item.caption.isEmpty { DoubanCaption(item: item, size: 16).font(.headline).opacity(0.7) }
                 if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).opacity(0.6).multilineTextAlignment(.center) }
                 DiscoverFindSourcesButton(title: item.title).padding(.top, 8).accessibilityIdentifier("discover.douban.findSources")
+                if let subject { DoubanMetadataFallback(match: subject).frame(maxWidth: 680) }
+                else if let year = item.year { Text("\(L10n.text("Year")): \(year)").font(.subheadline) }
+                if !looked || subjectLoading {
+                    ProgressView(L10n.text("Loading details…"))
+                } else if subjectUnavailable && looked {
+                    VStack(spacing: 8) {
+                        Text(L10n.text("Couldn't load this title's details.")).font(.subheadline)
+                        Button(L10n.text("Try Again")) { subjectAttempt += 1 }
+                    }.padding(.top, 8)
+                }
             }.padding(40).frame(maxWidth: .infinity)
         }
-        .background { DiscoverCanvas(poster: item.cover) }
+        .background { DiscoverCanvas(poster: item.cover ?? subject?.poster) }
         .foregroundStyle(.white).preferredColorScheme(.dark)
     }
 }
