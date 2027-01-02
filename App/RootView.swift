@@ -1054,7 +1054,9 @@ enum IPadPrimarySwipeOrder {
             }
             return true
         }
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === pan else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+            startedOn = nil
             let velocity = pan.velocity(in: window)
             guard unobstructed, abs(velocity.x) > 1.5 * abs(velocity.y), abs(velocity.x) > 40 else { return false }
             startedOn = currentTab()

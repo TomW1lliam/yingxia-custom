@@ -37,3 +37,18 @@ with tempfile.TemporaryDirectory(prefix="yingxia-ios-preflight-") as d:
     layout.write_text("import SwiftUI\n" + source[start:end], encoding="utf-8")
     subprocess.run([swiftc, "-typecheck", *flags, str(layout)], cwd=root, check=True)
 print("SearchTagFlow passed semantic type checking against the actual iOS SDK")
+
+# UIView itself declares gestureRecognizerShouldBegin. A parse-only check misses the
+# missing override, and waiting for all media dependencies to compile wastes a runner.
+# Typecheck the actual tab-swipe implementation, not a duplicate approximation.
+source = (root / "App/RootView.swift").read_text(encoding="utf-8")
+start = source.index("enum IPadPrimarySwipeOrder {")
+end = source.index("\n#endif", start)
+with tempfile.TemporaryDirectory(prefix="yingxia-ipad-swipe-preflight-") as d:
+    swipe = Path(d) / "IPadPrimarySwipe.swift"
+    swipe.write_text(
+        "import SwiftUI\nimport UIKit\nenum AppSection: Hashable { case home }\n"
+        + source[start:end] + "\n", encoding="utf-8"
+    )
+    subprocess.run([swiftc, "-typecheck", *flags, str(swipe)], cwd=root, check=True)
+print("IPadPrimarySwipe passed UIKit gesture override semantic checking")

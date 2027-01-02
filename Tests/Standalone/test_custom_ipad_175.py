@@ -62,7 +62,9 @@ class CustomIPad175(unittest.TestCase):
                          "tabSelection.wrappedValue = tabs[next]", "current is UIControl",
                          "current is UITextField", "Self.horizontal(scroll)", "presentedViewController == nil",
                          "startedOn == currentTab()", "pan.view?.removeGestureRecognizer(pan)",
-                         "gesture.maximumNumberOfTouches = 1"):
+                         "gesture.maximumNumberOfTouches = 1",
+                         "override func gestureRecognizerShouldBegin(",
+                         "guard gestureRecognizer === pan else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }"):
             self.assertIn(required, root)
         self.assertIn(".tabViewStyle(.sidebarAdaptable)", root)
 
