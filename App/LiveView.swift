@@ -516,7 +516,7 @@ struct LiveSourceCard: View {
                     .foregroundStyle(focused ? Color.black : Color.primary)
                 if !detail.isEmpty {
                     Text(detail).font(.subheadline).lineLimit(1)
-                        .foregroundStyle(focused ? Color.black.opacity(0.6) : Color.secondary)
+                        .foregroundStyle(focused ? AnyShapeStyle(Color.black.opacity(0.6)) : AnyShapeStyle(.secondary))
                 }
             }
             Spacer(minLength: 0)

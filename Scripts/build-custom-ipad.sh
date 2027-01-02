@@ -13,6 +13,16 @@ export COMPILE_CACHE="${COMPILE_CACHE:-0}"
 export MPV_SLICES="${MPV_SLICES:-ios}"
 export TVBOX_APPLE_PLATFORM=ios
 APP_ID="${CUSTOM_APP_ID:-com.tomw1lliam.yingxiacustom}"
+# Version is scoped to the custom iPad build, without rewriting the shared Xcode project.
+CUSTOM_MARKETING_VERSION="${CUSTOM_MARKETING_VERSION:-}"
+CUSTOM_BUILD_NUMBER="${CUSTOM_BUILD_NUMBER:-}"
+VERSION_ARGS=()
+if [ -n "$CUSTOM_MARKETING_VERSION" ] || [ -n "$CUSTOM_BUILD_NUMBER" ]; then
+  if ! [[ "$CUSTOM_MARKETING_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$CUSTOM_BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+    echo "Invalid or incomplete custom version/build number" >&2; exit 1
+  fi
+  VERSION_ARGS=("MARKETING_VERSION=$CUSTOM_MARKETING_VERSION" "CURRENT_PROJECT_VERSION=$CUSTOM_BUILD_NUMBER")
+fi
 OUT="$PWD/build/custom-ipad"
 DERIVED="$OUT/DerivedData"
 # Public-source forks do not possess the official private-script release vault.
@@ -132,7 +142,7 @@ run Scripts/xcodebuild-cached.sh -project TVBox.xcodeproj -scheme TVBox-iOS \
   -configuration "$BUILD_CONFIGURATION" -destination 'generic/platform=iOS' \
   -derivedDataPath "$DERIVED" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-  "YINGXIA_APP_ID=$APP_ID" "AETHER=$AETHER" "${BUILD_OPTIMIZATIONS[@]}" build
+  "YINGXIA_APP_ID=$APP_ID" "AETHER=$AETHER" "${BUILD_OPTIMIZATIONS[@]}" ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} build
 
 APP="$DERIVED/Build/Products/${BUILD_CONFIGURATION}-iphoneos/TVBox-iOS.app"
 test -d "$APP"
@@ -156,6 +166,14 @@ actual_id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.pl
 if [ "$actual_id" != "$APP_ID" ]; then
   echo "Unexpected app bundle identifier: $actual_id" >&2
   exit 1
+fi
+if [ -n "$CUSTOM_MARKETING_VERSION" ]; then
+  actual_version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+  actual_build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+  if [ "$actual_version" != "$CUSTOM_MARKETING_VERSION" ] || [ "$actual_build" != "$CUSTOM_BUILD_NUMBER" ]; then
+    echo "Unexpected custom app version: $actual_version ($actual_build)" >&2; exit 1
+  fi
+  printf 'Verified custom app version: %s (%s)\n' "$actual_version" "$actual_build"
 fi
 rm -rf "$OUT/Payload"
 mkdir -p "$OUT/Payload"

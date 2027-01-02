@@ -1,5 +1,8 @@
 import SwiftUI
 import TVCore
+#if os(iOS)
+import UIKit
+#endif
 #if os(macOS)
 import ImageIO
 #endif
@@ -22,6 +25,15 @@ enum WatchNavigationLabels {
         case "ja": "オンデマンド"
         case "ko": "온디맨드"
         default: "On Demand"
+        }
+    }
+    static var onDemandSources: String {
+        switch L10n.resolvedLanguage() {
+        case "zh-Hans": "点播源"
+        case "zh-Hant": "點播源"
+        case "ja": "オンデマンドソース"
+        case "ko": "온디맨드 소스"
+        default: "On Demand Sources"
         }
     }
     static var editOnDemand: String {
@@ -153,6 +165,8 @@ struct RootView: View {
     @State private var sectionPaths = SectionPaths()
     #if os(iOS)
     @State private var pendingWatchResume: Route?
+    // Keep Watch artwork across native TabView page lifetimes.
+    @State private var watchAppearance = UnifiedWatchAppearance()
     #endif
     /// The More tab's stack, untyped so it can hold both More sections and `Route` pages, with one stable
     /// `openRoute` for its life (#272).
@@ -346,6 +360,12 @@ struct RootView: View {
             // collapses extra sections into More, which a hand-built bar imitated poorly.
             platformTabs.assistantHost()
             #if os(iOS)
+                .modifier(WatchAppearancePreparation(appearance: watchAppearance))
+                .background {
+                    if PhoneTabs.usesGroupedIPad {
+                        IPadPrimarySwipe(canBegin: { canSwipePrimary }, currentTab: { tabIdentity(store.section) }, step: { stepPrimary($0) })
+                    }
+                }
                 .environment(\.openWatchResume, PhoneTabs.usesGroupedIPad && tabs.contains(.home) ? RouteOpener { route in
                     // A resume from History opens directly over Watch, so leaving its detail returns to Watch.
                     if store.watchPage == .home {
@@ -651,6 +671,21 @@ struct RootView: View {
         return section
     }
 
+    #if os(iOS)
+    private var canSwipePrimary: Bool {
+        guard PhoneTabs.usesGroupedIPad, !messageWaits else { return false }
+        let selected = tabIdentity(store.section)
+        return tabs.contains(selected) && sectionPaths.path(for: selected).path.isEmpty
+    }
+
+    private func stepPrimary(_ delta: Int) {
+        guard canSwipePrimary, let selected = tabs.firstIndex(of: tabIdentity(store.section)),
+              let next = IPadPrimarySwipeOrder.nextIndex(selected, count: tabs.count, delta: delta) else { return }
+        // Use the same binding as a tap. Watch restores its selected VOD/live subpage.
+        tabSelection.wrappedValue = tabs[next]
+    }
+    #endif
+
     private var tabSelection: Binding<AppSection> {
         Binding(get: { [tabs, store, inMoreTab] in
             let section = tabIdentity(store.section)
@@ -939,6 +974,107 @@ struct RootView: View {
         }
     }
 }
+
+#if os(iOS)
+/// One step per deliberate horizontal drag. There is no wrap, and a drag within a nested
+/// horizontal shelf, editable control, detail stack, modal, or system edge gesture is not ours.
+enum IPadPrimarySwipeOrder {
+    static func nextIndex(_ current: Int, count: Int, delta: Int) -> Int? {
+        guard count > 0, (0..<count).contains(current), delta == -1 || delta == 1 else { return nil }
+        let next = current + delta
+        return (0..<count).contains(next) ? next : nil
+    }
+    static func step(x: CGFloat, y: CGFloat) -> Int? {
+        guard abs(x) >= 90, abs(x) > abs(y) * 1.5 else { return nil }
+        return x < 0 ? 1 : -1
+    }
+}
+
+/// Observe the window's pan without replacing the native TabView, whose liquid glass
+/// and per-tab NavigationStacks remain in control. An anchor owns the recognizer lifetime.
+@MainActor private struct IPadPrimarySwipe: UIViewRepresentable {
+    let canBegin: () -> Bool
+    let currentTab: () -> AppSection
+    let step: (Int) -> Void
+
+    func makeUIView(context: Context) -> Anchor { Anchor(frame: .zero) }
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.canBegin = canBegin
+        view.currentTab = currentTab
+        view.step = step
+    }
+    static func dismantleUIView(_ view: Anchor, coordinator: ()) { view.detach() }
+
+    final class Anchor: UIView, UIGestureRecognizerDelegate {
+        var canBegin: () -> Bool = { false }
+        var currentTab: () -> AppSection = { .home }
+        var step: (Int) -> Void = { _ in }
+        private var startedOn: AppSection?
+        private lazy var pan: UIPanGestureRecognizer = {
+            let gesture = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+            gesture.maximumNumberOfTouches = 1
+            gesture.cancelsTouchesInView = false
+            gesture.delaysTouchesBegan = false
+            gesture.delaysTouchesEnded = false
+            gesture.delegate = self
+            return gesture
+        }()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+        required init?(coder: NSCoder) { super.init(coder: coder) }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detach()
+            window?.addGestureRecognizer(pan)
+        }
+        func detach() { pan.view?.removeGestureRecognizer(pan) }
+
+        private static func horizontal(_ scroll: UIScrollView) -> Bool {
+            scroll.isScrollEnabled && (scroll.alwaysBounceHorizontal ||
+                scroll.contentSize.width + scroll.adjustedContentInset.left + scroll.adjustedContentInset.right > scroll.bounds.width + 2)
+        }
+        private var unobstructed: Bool {
+            canBegin() && window?.rootViewController?.presentedViewController == nil
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard unobstructed, let window, touch.view?.window === window else { return false }
+            let point = touch.location(in: window)
+            let local = touch.location(in: self)
+            guard bounds.contains(local), point.x > window.bounds.minX + 24, point.x < window.bounds.maxX - 24 else { return false }
+            var view = touch.view
+            while let current = view {
+                if current is UIControl || current is UITextField || current is UITextView { return false }
+                if let scroll = current as? UIScrollView, Self.horizontal(scroll) { return false }
+                if let controller = current.next as? UIViewController, controller.presentingViewController != nil { return false }
+                view = current.superview
+            }
+            return true
+        }
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            let velocity = pan.velocity(in: window)
+            guard unobstructed, abs(velocity.x) > 1.5 * abs(velocity.y), abs(velocity.x) > 40 else { return false }
+            startedOn = currentTab()
+            return true
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer else { return false }
+            return !Self.horizontal(scroll)
+        }
+        @objc private func panned(_ recognizer: UIPanGestureRecognizer) {
+            if recognizer.state == .cancelled || recognizer.state == .failed { startedOn = nil; return }
+            guard recognizer.state == .ended else { return }
+            defer { startedOn = nil }
+            guard unobstructed, startedOn == currentTab() else { return }
+            let delta = recognizer.translation(in: window)
+            if let direction = IPadPrimarySwipeOrder.step(x: delta.x, y: delta.y) { step(direction) }
+        }
+    }
+}
+#endif
 
 /// A section's own page, as its tab shows it, More pushes it, or a heading on another page opens it (`SectionOpener`).
 struct SectionPage: View {
